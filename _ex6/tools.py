@@ -1697,12 +1697,27 @@ def _condense_output(out: str) -> str:
     return CONDENSE_FOOTER.format(before=len(out), after=len(text), path=path.replace("\\", "/")) + text
 
 
+MAX_TIMEOUT = 300  # seconds; long-horizon runs (nobody waiting) are uncapped
+
+
+def _cap_timeout(ctx, timeout):
+    return timeout if ctx.app.long_horizon else min(timeout, MAX_TIMEOUT)
+
+
+def _timed_out(timeout, out):
+    out = out.strip()
+    if not out:
+        return f"ERROR: command timed out after {timeout}s (no output)"
+    return f"ERROR: command timed out after {timeout}s. Partial output:\n" + _condense_output(out)
+
+
 def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operation:
     """Run a Bash command (Git Bash on Windows), returning stdout + stderr.
     Use for: running tests, checking git status, installing packages, etc.
     Each call is a fresh shell, already in the project cwd; don't `cd` there.
-    timeout: max seconds to wait (default 30).
+    timeout: max seconds to wait (default 30; capped at 300 unless unattended). Run longer jobs in the background and check back.
     Long output is condensed; the full output is saved to a file named in the footer.
+    Note: `grep -r`/`find`/`du` crawl ignored dirs (node_modules, .godot) and can take minutes; prefer `git grep` or the search tool.
 
     Don't use bash for editing files, unless renaming variables programmatically. Prefer edit_file or write_file instead.
 
@@ -1718,6 +1733,7 @@ def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operati
         exe = shutil.which("bash")
         if not exe:
             return "ERROR: bash not found"
+    timeout = _cap_timeout(ctx, timeout)
     denial = _approve_command(ctx, "bash", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your bash request, with reason: {denial}")
     if not _IS_WINDOWS:
@@ -1728,8 +1744,9 @@ def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operati
             if result.returncode != 0:
                 out = f"[exit code {result.returncode}]\n" + out
             return out.strip() or "(no output)"
-        except subprocess.TimeoutExpired:
-            return f"ERROR: command timed out after {timeout}s"
+        except subprocess.TimeoutExpired as e:
+            out = ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", errors='replace')
+            return _timed_out(timeout, out)
     # `bash -c command` on Windows goes through list2cmdline + MSYS argv re-parsing, which collapses `\\` to `\`.
     # A script file has no quoting layer, so the command reaches bash byte-for-byte.
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8", newline="") as f:
@@ -1741,13 +1758,14 @@ def powershell(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.O
     """Run a PowerShell command and return its output (stdout + stderr combined). Windows only.
     Use for: running tests, checking git status, installing packages, etc.
     Each call is a fresh shell, already in the project cwd; don't `cd` there.
-    timeout: max seconds to wait (default 30).
+    timeout: max seconds to wait (default 30; capped at 300 unless unattended). Run longer jobs in the background and check back.
     Long output is condensed; the full output is saved to a file named in the footer."""
     if not _IS_WINDOWS:
         raise RuntimeError("powershell is Windows-only")
     exe = shutil.which("pwsh") or shutil.which("powershell")
     if not exe:
         return "ERROR: powershell not found"
+    timeout = _cap_timeout(ctx, timeout)
     denial = _approve_command(ctx, "powershell", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your powershell request, with reason: {denial}")
     return _windows_shell(ctx, [exe, "-NoProfile", "-NonInteractive", "-Command", command],
@@ -1799,7 +1817,7 @@ def _windows_shell(ctx, args, timeout, encoding, script=None):
             stderr.close()
             if script: os.unlink(script)
         if timed_out:
-            return f"ERROR: command timed out after {timeout}s"
+            return _timed_out(timeout, out.replace('\r\n', '\n'))
         out = _condense_output(out)
         if proc.returncode != 0:
             out = f"[exit code {proc.returncode}]\n" + out
@@ -1810,6 +1828,9 @@ def _windows_shell(ctx, args, timeout, encoding, script=None):
 
 COMMANDLINE_TOOL = bash
 
+
+
+GIT_WORKING_TREE_MAX_CHARS = 60_000  # ~15k tokens
 
 
 def git_working_tree(ctx: ex6.Context) -> str:
@@ -1825,7 +1846,7 @@ def git_working_tree(ctx: ex6.Context) -> str:
     unstaged_diff = repo.git.diff("-M", "-D", "--no-ext-diff", "--", ".").strip() or "(no unstaged diff)"
     staged_diff = repo.git.diff("--cached", "-M", "-D", "--no-ext-diff", "--", ".").strip() or "(no staged diff)"
 
-    return (
+    out = (
         "=== git status --short --branch ===\n"
         + status
         + "\n\n=== git diff (unstaged) ===\n"
@@ -1833,6 +1854,10 @@ def git_working_tree(ctx: ex6.Context) -> str:
         + "\n\n=== git diff --cached (staged) ===\n"
         + staged_diff
     )
+    if len(out) > GIT_WORKING_TREE_MAX_CHARS:
+        out = (out[:GIT_WORKING_TREE_MAX_CHARS]
+               + f"\n\n[truncated {len(out)} -> {GIT_WORKING_TREE_MAX_CHARS} chars; use `git diff -- <path>` for the rest]")
+    return out
 
 
 def _count_peers(ctx):
