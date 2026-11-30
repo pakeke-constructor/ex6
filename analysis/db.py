@@ -58,7 +58,7 @@ def invokes(w="1", cols="*"):
 def results_by_call_id(w="1"):
     """call_id -> result text, decoding each referenced message blob once."""
     hashes = [h for (h,) in db.execute(
-        f"SELECT DISTINCT value FROM invokes, json_each(invokes.messages) WHERE {w}")]
+        f"SELECT DISTINCT value FROM (SELECT messages FROM invokes WHERE {w}) i, json_each(i.messages)")]
     out = {}
     for h in hashes:
         m = blob(h)

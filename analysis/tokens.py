@@ -34,7 +34,7 @@ for (out,) in db.execute(f"SELECT output FROM invokes WHERE {w}"):
     for c in json.loads(out or "{}").get("tool_calls") or []:
         names[c["id"]] = (c["name"], c.get("args"))
 
-refs = db.execute(f"SELECT value, count(*) FROM invokes, json_each(invokes.messages) WHERE {w} GROUP BY value").fetchall()
+refs = db.execute(f"SELECT value, count(*) FROM (SELECT messages FROM invokes WHERE {w}) i, json_each(i.messages) GROUP BY value").fetchall()
 kinds = collections.defaultdict(lambda: [0, 0, 0])  # count, unique chars, sent chars
 results = []  # (sent, chars, refs, name, args, text)
 for h, n in refs:
