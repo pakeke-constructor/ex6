@@ -64,6 +64,18 @@ def make_code_renderer(code: str, lang: str, th) -> ex6.RenderFn:
     return render
 
 
+_renderers = {}  # (code, lang) -> (theme, renderer): a streaming message re-runs output_renderers every frame
+
+
+def cached_code_renderer(code: str, lang: str, th) -> ex6.RenderFn:
+    hit = _renderers.get((code, lang))
+    if hit and hit[0] is th: return hit[1]
+    if len(_renderers) > 500: _renderers.clear()
+    fn = make_code_renderer(code, lang, th)
+    _renderers[(code, lang)] = (th, fn)
+    return fn
+
+
 @ex6.output_renderer
 def syntax_highlight(output: list[ex6.OutputLine], msg: ex6.Message, ctx: ex6.Context) -> None:
     i = 0
@@ -79,5 +91,5 @@ def syntax_highlight(output: list[ex6.OutputLine], msg: ex6.Message, ctx: ex6.Co
                 j += 1
             del output[i:j+1]
             if code_lines:
-                output.insert(i, make_code_renderer('\n'.join(code_lines), lang, ctx.app.theme))
+                output.insert(i, cached_code_renderer('\n'.join(code_lines), lang, ctx.app.theme))
         i += 1

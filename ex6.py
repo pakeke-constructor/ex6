@@ -169,13 +169,14 @@ class DailyBudget:
         self.date = ""
         self.usage_mtime = None
         self.lock = threading.Lock()
+        self.path = get_folder() / "usage.json"
 
     def get_limit(self) -> float:
         return 1000 if self.limit is None else self.limit
 
     def _ensure_loaded(self):
         today = datetime.now().strftime("%Y-%m-%d")
-        path = get_folder() / "usage.json"
+        path = self.path
         try:
             mtime = path.stat().st_mtime
         except:
@@ -203,7 +204,7 @@ class DailyBudget:
         with self.lock:
             self._ensure_loaded()
             self.cost += cost
-            path = get_folder() / "usage.json"
+            path = self.path
             tmp = path.with_suffix(".tmp")
             try:
                 tmp.write_text(json.dumps({"date": self.date, "cost": self.cost}))
@@ -687,6 +688,7 @@ class Message:
     _current_tokens: Optional[int] = field(default=None, repr=False)
     _token_estimate: Optional[tuple] = field(default=None, repr=False, compare=False)  # ((text, model), count): agent list counts every frame
     _render_cache: Optional[tuple] = field(default=None, repr=False, compare=False)  # (text, theme, lines): output_renderer results
+    _height_cache: Optional[tuple] = field(default=None, repr=False, compare=False)  # (key, rows): lets render_transcript skip off-screen messages
 
     def __post_init__(self):
         for fn in self.tools:
@@ -1216,7 +1218,7 @@ class Context:
                 total += message._token_estimate[1]
 
             if self.pending_message:
-                total += get_token_estimate(self.pending_message.content + self.llm_cot, self.model)
+                total += math.ceil(len(self.pending_message.content + self.llm_cot) / 4)  # cheap: tokenizing a growing stream every frame is O(n^2)
             return total
 
     def is_token_count_estimate(self) -> bool:
@@ -1662,6 +1664,12 @@ class ScreenBuffer:
         if styled_bg: s = styled_bg(s)
         return tuple(s.split('\x01'))
 
+    @staticmethod
+    @functools.lru_cache(maxsize=1024)
+    def _row_start(term, y):
+        """Move to row y and clear it. Memoized: term.move goes through a slow tparm parser."""
+        return term.move(y, 0) + term.clear_eol
+
     def flush(self, term, output=None):
         chars, styles, fgs, bgs = self.chars, self.styles, self.txt_colors, self.bg_colors
         pc, ps, pf, pb = self._prev_chars, self._prev_styles, self._prev_txt_colors, self._prev_bg_colors
@@ -1674,8 +1682,7 @@ class ScreenBuffer:
         out = []
         for y in rows:
             # Clear dirty rows first so content omitted by this frame cannot linger.
-            out.append(term.move(y, 0))
-            out.append(term.clear_eol)
+            out.append(self._row_start(term, y))
             cr, sr, fr, br = chars[y], styles[y], fgs[y], bgs[y]
             end = self.w
             while end and cr[end - 1] == ' ' and sr[end - 1] is None and fr[end - 1] is None and br[end - 1] is None:
@@ -2285,7 +2292,7 @@ def render_transcript(tui, buf, inpt, r):
         if msg is pending_assistant and ctx.is_running() and not ctx.llm_suspended and ctx.llm_result is None:
             cot = ctx.llm_cot
             if cot:
-                message_outputs.append(('cot', (cot + ("" if text else "█")).split('\n'), False))
+                message_outputs.append(('cot', (cot + ("" if text else "█")).split('\n'), False, None, None))
             if cot and not text: continue
             text += "█"
         cache = msg._render_cache
@@ -2300,7 +2307,8 @@ def render_transcript(tui, buf, inpt, r):
             lines.extend(_tool_row(ctx, p.call, p.result) for p in pending)
         elif msg.tool_calls:
             lines.extend(_tool_row(ctx, tc, tool_results.get(tc["id"])) for tc in msg.tool_calls)
-        message_outputs.append((msg.role, lines, bool(msg.tool_calls)))
+        live = msg is pending_assistant
+        message_outputs.append((msg.role, lines, bool(msg.tool_calls), None if live else msg, (text, th, w, len(lines))))
 
 
     available = h
@@ -2309,9 +2317,14 @@ def render_transcript(tui, buf, inpt, r):
     scroll_offset = max(0, ctx._prev_height - available) - ctx._scroll_up
     row = y - scroll_offset
     prev_role = None
-    for role, lines, has_tool_calls in message_outputs:
+    for role, lines, has_tool_calls, msg, key in message_outputs:
         if role == 'user' or prev_role == 'user': row += 1
         prev_role = role
+        cached = msg and msg._height_cache
+        if cached and cached[0] == key and (row + cached[1] <= y or row >= y + h):
+            row += cached[1]  # off-screen: skip drawing
+            continue
+        start = row
         bg = th.user_background if role == 'user' else None
         fg = th.cot if role == 'cot' else th.text
         for line in lines:
@@ -2325,6 +2338,7 @@ def render_transcript(tui, buf, inpt, r):
                 drawn = buf.print_wrapped(line, x, row, w, txt_color=fg, bg_color=bg)
             if bg: buf.fill_bg(x, row, w, drawn, bg)
             row += drawn
+        if msg: msg._height_cache = (key, row - start)
     if ctx.llm_result and ctx.llm_result.error:
         row += 1
         for line in ctx.llm_result.error.split('\n'):
@@ -3050,7 +3064,7 @@ def _tui_loop(tui: TUI):
         sys.stdout, sys.stderr = _sink, _sink
     if tui.app.fatal_error:
         raise RuntimeError(f"FATAL: {tui.app.fatal_error}")
-    for i in range(4):
+    for i in range(10):  # no keys: redraw at ~60fps; keys break out within ~1ms
         if i: time.sleep(0.001)  # inkey(timeout>0) sleeps in 10ms steps on Windows
         try:
             key = term.inkey(timeout=0, esc_delay=ESC_DELAY)
