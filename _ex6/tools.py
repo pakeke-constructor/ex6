@@ -1306,7 +1306,7 @@ def read_body(ctx: ex6.Context, file: str, name: str, line_numbers: bool = True)
 
 HANDOFF_GUIDELINES = """
 ## HANDOFF TOOL GUIDELINES:
-You are seeing this message because you called `handoff(s, ready=False)`.
+You are seeing this message because you called `handoff("", ready=False)`.
 This tool output will give you guidance for how to structure a good handoff document.
 
 The structure of your output should look like this:
@@ -1325,12 +1325,15 @@ Include the bigger picture, and include the exact user's words if possible.
 ## What's been done:
 - (brief bulletpoints)
 
-## Blockers, decisions, other relevant info.
+## Notes: (concise notes; blockers, decisions, other relevant info)
 - (brief bulletpoints)
 
 ## Suggested direction going forwards: (Also brief bulletpoints.)
 [IMPORTANT: For this part, don't be overconfident. The new agent might discover a better/simpler solution, so you should encourage exploring new ideas / taking a step back.]
 </handoff_structure>
+
+When handing off, you MUST write out your handoff text in full before calling the tool.
+This usually catches any final mistakes, and gives you a chance to quickly adjust/optimize/condense the wording before the final send-off.
 """
 
 
@@ -1341,7 +1344,6 @@ def handoff(ctx: ex6.Context, txt: str, ready: bool=False) -> str:
 
     You must call this tool when the context window is too large, and you are ready to hand off your work.
     Likewise, if you are panicing, and need more time to complete your task, you should also use this tool.
-    Even more importantly: If you need to make a super important decision: you should use this tool too.
 
     Calling this tool with `ready=False` will give you information / guidance as to how to use it.
 
@@ -1351,7 +1353,7 @@ def handoff(ctx: ex6.Context, txt: str, ready: bool=False) -> str:
 
     tool-call: handoff("", ready=False)
     tool-result: (Handoff tool guidelines: \\n ... \\n ...)
-    cot: *great, now that I know the guidelines, lets draft a smart handoff document:*
+    cot: *great, now that I know the guidelines, lets draft a smart handoff document:* ...
     tool-call: handoff("... (handoff text here)", ready=True)
     # (handoff complete)
     ```
