@@ -2987,14 +2987,14 @@ def key_delete_spawned(tui, n):
     tui.echo(f"deleted {len(spawned)} agent(s)")
 
 
-@key("cc")
+@key("cd")
 def key_clear(tui, n):
     'Clear context messages, keeping the system prompt.'
     tui.current.clear()
     _open_input(tui)
 
 
-@key("cp")
+@key("cc")
 def key_change(tui, n):
     'Pop last user prompt, type a new one.'
     if _pop_prompts(tui, n) is not None: _open_input(tui, "")

@@ -167,7 +167,7 @@ Left panel - list of named contexts (agents); select one to work in.
 Right panel - The chat window. Contains the selected agent: header (name, model, provider, budget, ctx bar, tool count), its full transcript (scrollable), and its input box + footer (/command autocomplete).
 
 Follows a vim-like style:
-NORMAL = navigate and act. Core keymap: j k, i/space/a (edit request or prompt), Enter (submit request, otherwise edit prompt), / (command), h (visit waiting request in NORMAL), g go, z yolo, w zoom, ctrl-u/d scroll, s/ctrl-x stop, f/o fork, n new (from `tui.favorite`), yy yr yc (yank), p dd da cc cp ca, ?. `?` and /help list them (`ex6.text_panel`).
+NORMAL = navigate and act. Core keymap: j k, i/space/a (edit request or prompt), Enter (submit request, otherwise edit prompt), / (command), h (visit waiting request in NORMAL), g go, z yolo, w zoom, ctrl-u/d scroll, s/ctrl-x stop, f/o fork, n new (from `tui.favorite`), yy yr yc (yank), p dd da cc cd ca, ?. `?` and /help list them (`ex6.text_panel`).
 INSERT = edit a specific request or prompt in the regular input area. Esc keeps the draft and returns to NORMAL; submitting returns to NORMAL. Incoming requests never steal editing focus. Status names the input owner.
 
 Arrows scroll content; with choices, up/down selects in NORMAL. PgUp/PgDn scroll request content or transcript; `<C-u>`/`<C-d>` in NORMAL. Only j/k switch agents. Digits are counts, not choice shortcuts.
