@@ -308,51 +308,6 @@ def store_attachment(data: bytes, suffix: str) -> str:
     return path
 
 
-# When True, the TUI polls the clipboard every few frames and collapses
-# consecutive spaces copied from the fixed-width ScreenBuffer layout.
-# Set to False in a plugin if you don't want this behaviour.
-CLIPBOARD_CLEANING = True
-_clipboard_last_seen = ""  # last-seen clipboard text for fast skip
-
-def _is_probably_equal(a: str, b: str):
-    """O(1) heuristic: length + 10 sampled chars at stepped offsets."""
-    n = len(a)
-    if n != len(b): return False
-    step = max(1, n // 10)
-    for i in range(0, n, step):
-        if a[i] != b[i]: return False
-    return True
-
-def _try_clean_clipboard():
-    """
-    Reads clipboard text and collapses consecutive spaces outside leading
-    indentation. Uses _is_probably_equal() to skip work when the clipboard
-    hasn't changed (O(1) even for huge strings).
-    """
-    global _clipboard_last_seen
-    import re
-    try:
-        import copykitten
-        raw = copykitten.paste()
-    except Exception:
-        return
-    if _is_probably_equal(raw, _clipboard_last_seen):
-        return
-    _clipboard_last_seen = raw
-    parts = re.split(r'(\r\n|\r|\n)', raw)
-    for i in range(0, len(parts), 2):
-        line = parts[i]
-        indentation = len(line) - len(line.lstrip(' \t'))
-        parts[i] = line[:indentation] + re.sub(r' {2,}', ' ', line[indentation:])
-    cleaned_text = ''.join(parts)
-    if cleaned_text != raw:
-        try:
-            copykitten.copy(cleaned_text)
-            _clipboard_last_seen = cleaned_text
-        except Exception:
-            pass
-
-
 def clipboard_image_attachment() -> ImageAttachment | None:
     import io
     from PIL import Image, ImageGrab
@@ -433,7 +388,6 @@ class App:
         self.handleables = {}
         self.handlers = {}
         self.theme = Theme()
-        self.context_schemas = {}
         self.plugin_data = {}
         self.diagnostics = {}
         self.budget = DailyBudget()
@@ -607,13 +561,6 @@ class App:
         setup = getattr(module, "setup", None)
         if setup:
             setup(self)
-
-    def load_context(self, serialized_context):
-        payload = json.loads(serialized_context)
-        schema_id = payload.get("schema_id")
-        if schema_id not in self.context_schemas:
-            raise ValueError(f"Unknown context schema: {schema_id!r}")
-        return self.context_schemas[schema_id].clone_with_context(serialized_context)
 
 
 def run_tui():
@@ -1129,21 +1076,8 @@ class Context:
 
     messages: InitVar[Optional[list[Message]]] = None
     tools: list[Callable] = field(default_factory=list)
-    schema_id: Optional[str] = None
     max_tokens: int = 200000
     max_tool_output: int | None = None  # characters per tool result; None uses app.max_tool_output
-    llm_is_running: bool = False
-    pending_message: Message | None = field(default=None, init=False, repr=False)
-    llm_cot: str = ""
-    llm_output_type: str = ""
-    last_invoke_time_end: float = 0
-    last_invoke_time_start: float = 0  # start of the latest LLM call
-    invoke_time_start: float = 0  # start of the latest invoke() run (spans all LLM calls + tools)
-    last_seen: float = 0  # last frame this context was selected
-    llm_result: Optional[LLMResult] = None
-    ui_stack: list = field(default_factory=list)
-    llm_suspended: bool = False
-    stop_early: bool = False
     parent: Optional[str] = None # name of parent context (for subagents)
     ephemeral: bool = False
 
@@ -1155,19 +1089,35 @@ class Context:
     data: StrictDataDict = field(default_factory=StrictDataDict) # str/int/float/bool/None only. Use data_volatile for complex objects.
     data_volatile: dict = field(default_factory=dict) # cleared on fork/clear. For complex/mutable objects.
 
+    # Run state (see _reset_run_state)
+    llm_is_running: bool = field(default=False, init=False)
+    llm_suspended: bool = field(default=False, init=False)  # running tools between LLM calls
+    stop_early: bool = field(default=False, init=False)
+    llm_result: Optional[LLMResult] = field(default=None, init=False)
+    pending_message: Message | None = field(default=None, init=False, repr=False)
+    llm_cot: str = field(default="", init=False)
+    llm_output_type: str = field(default="", init=False)
+    pending_tools: list[PendingTool] | None = field(default=None, init=False, repr=False)
+    last_invoke_time_end: float = field(default=0, init=False)
+    last_invoke_time_start: float = field(default=0, init=False)  # start of the latest LLM call
+    invoke_time_start: float = field(default=0, init=False)  # start of the latest invoke() run (spans all LLM calls + tools)
+    ui_stack: list = field(default_factory=list, init=False)
+    _scheduled: Optional[tuple] = field(default=None, init=False, repr=False)
+    _clear_pending: bool = field(default=False, init=False, repr=False)
+    _pending_inputs: list = field(default_factory=list, init=False, repr=False)
+
+    # UI state (per agent)
+    last_seen: float = field(default=0, init=False)  # last frame this context was selected
+    _prev_height: int = field(default=0, init=False, repr=False)  # how many lines were used in rendering last frame
+    _scroll_up: int = field(default=0, init=False, repr=False)
+    _zoom: bool = field(default=False, init=False, repr=False)  # hide the agent list (`w`), per agent
+    _input_box: Optional['InputBox'] = field(default=None, init=False, repr=False)
+
     _context_hooks: dict = field(default_factory=lambda: {kind: [] for kind in CONTEXT_HOOK_KINDS}, init=False, repr=False)
     _messages: list = field(default_factory=list, init=False, repr=False)
     _msg_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
-    _read_snapshots: dict[str,bytes] = field(default_factory=dict) # path -> contents at last read/write
-    _line_snapshots: dict = field(default_factory=dict) # path -> {line_no: line_content}
-    _prev_height: int = 0 # how many lines were used in rendering last frame
-    pending_tools: list[PendingTool] | None = field(default=None, init=False, repr=False)
-    _clear_pending: bool = field(default=False, init=False, repr=False)
-    _scroll_up: int = 0
-    _zoom: bool = False  # hide the agent list (`w`), per agent
-    _input_box: Optional['InputBox'] = None
-    _scheduled: Optional[tuple] = field(default=None, init=False, repr=False)
-    _pending_inputs: list = field(default_factory=list, init=False, repr=False)
+    _read_snapshots: dict[str,bytes] = field(default_factory=dict, init=False, repr=False) # path -> contents at last read/write
+    _line_snapshots: dict = field(default_factory=dict, init=False, repr=False) # path -> {line_no: line_content}
 
     @property
     def context_hooks(self):
@@ -1237,8 +1187,6 @@ class Context:
             m.tools = list(m.tools)
             m.attachments = dict(m.attachments)
             self._messages.append(m)
-        if self.schema_id:
-            self.app.context_schemas.setdefault(self.schema_id, self)
 
     def get_input_box(self):
         if self._input_box is None:
@@ -1403,12 +1351,11 @@ class Context:
         with self._msg_lock:
             if self.llm_is_running:
                 raise RuntimeError("Context is already running or draining")
+            self._reset_run_state()
             self.llm_is_running = True
             self.invoke_time_start = time.time()
             self.stop_early = False
             self.llm_result = None
-            self.pending_message = None
-            self.llm_cot = self.llm_output_type = ""
             self._scroll_up = 0
         def run():
             try:
@@ -1434,10 +1381,7 @@ class Context:
                 raise
             finally:
                 with self._msg_lock:
-                    self.llm_is_running = False
-                    self.llm_suspended = False
-                    self.pending_message = None
-                    self.llm_cot = self.llm_output_type = ""
+                    self._reset_run_state()
                     self.last_invoke_time_end = time.time()
                     scheduled = self._scheduled
                     self._scheduled = None
@@ -1465,6 +1409,17 @@ class Context:
             del self._messages[index:]
             self.pending_message = None
 
+    def _reset_run_state(self, fresh=False):
+        """Idle, nothing streaming. fresh (clear/fork): also forget the previous run. Caller holds _msg_lock."""
+        self.llm_is_running = self.llm_suspended = False
+        self.pending_message = None
+        self.llm_cot = self.llm_output_type = ""
+        if fresh:
+            self.llm_result = self.pending_tools = self._scheduled = None
+            self._clear_pending = False
+            self.ui_stack = []
+            self.last_invoke_time_start = self.last_invoke_time_end = self.invoke_time_start = self.last_seen = 0
+
     def clear(self):
         with self._msg_lock:
             self.stop_early = True
@@ -1472,45 +1427,20 @@ class Context:
             if self.llm_is_running:
                 self._clear_pending = True
                 return
-            self._clear_pending = False
             i = 0
             while i < len(self._messages) and self._messages[i].role == "system":
                 i += 1
             del self._messages[i:]
-            self.ui_stack = []
-            self.llm_is_running = False
-            self.llm_suspended = False
-            self.llm_result = None
-            self.pending_message = None
-            self.llm_cot = self.llm_output_type = ""
-            self.last_invoke_time_start = 0
-            self.last_invoke_time_end = 0
-            self.invoke_time_start = 0
+            self._reset_run_state(fresh=True)
             self._read_snapshots = {}
             self._line_snapshots = {}
             self.data_volatile = {}
-
-    def clone_with_context(self, serialized_context: str) -> 'Context':
-        payload = json.loads(serialized_context)
-        if payload.get("format") != 1:
-            raise ValueError("Unsupported context format")
-        if payload.get("schema_id") != self.schema_id:
-            raise ValueError(f"Context schema mismatch: {payload.get('schema_id')!r}")
-        tools = self.get_tools()
-        messages = []
-        for item in payload["messages"]:
-            item = dict(item)
-            item["tools"] = [tools[name] for name in item.get("tools", [])]
-            messages.append(Message(**item))
-        cpy = self._clone(payload.get("name") or self.name, messages)
-        cpy.data = StrictDataDict(payload.get("data", {}))
-        return cpy
 
     def _clone(self, new_name: str, messages: list[Message]) -> 'Context':
         cpy = copy.copy(self)
         cpy.tools = list(self.tools)
         cpy._msg_lock = threading.RLock()
-        cpy._clear_pending = False
+        cpy._reset_run_state(fresh=True)
         cpy._pending_inputs = []
         cpy._context_hooks = {kind: list(fns) for kind, fns in self._context_hooks.items()}
         cpy._messages = messages
@@ -1518,16 +1448,7 @@ class Context:
         cpy._line_snapshots = {k: dict(v) for k, v in self._line_snapshots.items()}
         cpy.data = StrictDataDict(self.data)
         cpy.data_volatile = {}
-        cpy.pending_tools = None
-        cpy.pending_message = None
-        cpy.llm_cot = cpy.llm_output_type = ""
-        cpy.llm_result = None
-        cpy.llm_suspended = False
-        cpy._scheduled = None
-        cpy.ui_stack = []
         cpy._input_box = None
-        cpy.llm_is_running = False
-        cpy.last_invoke_time_start = cpy.last_invoke_time_end = cpy.invoke_time_start = cpy.last_seen = 0
         cpy._zoom = False
         cpy.name = new_name
         cpy.parent = self.name
@@ -2597,8 +2518,7 @@ class TUI:
     app: App
     contexts: list[Context] = field(default_factory=list, init=False)
     current: Optional[Context] = field(default=None, init=False)
-    mode: Literal["normal", "insert", "scroll"] = "normal"  # normal: list keys; insert: typing in current's input box
-    prev_mode: Literal["normal", "insert", "scroll"] = "normal"
+    mode: Literal["normal", "insert"] = "normal"  # normal: list keys; insert: typing in current's input box
     term: Any = None
     ui_panel_stack: list = field(default_factory=list)
     list_w: int = 20  # left panel width, measured last frame
@@ -2736,15 +2656,6 @@ class TUI:
             self.term.getch = getch
         self.buf = ScreenBuffer(self.term.width, self.term.height)
         self.stdout_sink = _StdoutSink(self.app.debug_print)
-
-    def enter_scroll_mode(self):
-        if self.mode == "scroll":
-            return
-        self.prev_mode = self.mode
-        self.mode = "scroll"
-        sys.stdout, sys.stderr = self.app.stdout, self.app.stderr
-        self.app.stdout.write(self.term.exit_fullscreen)
-        self.app.stdout.flush()
 
 
 # --- Normal-mode keymap (agent list focused). Insert mode (input box focused) is for typing. ---
@@ -3055,16 +2966,10 @@ def _draw_input_frame(ctx, buf, box_r, x, w, div_y):
         if x: buf.put(x - 1, div_y, '├', txt_color=color)
 
 
-def _tui_loop(tui: TUI):
-    buf = tui.buf
-    _sink = tui.stdout_sink
+def _poll_keys(tui):
+    """Drain typed keys into tui.keyls. No keys: give up after ~10ms (redraw at ~60fps); keys break out within ~1ms."""
     term = tui.term
-
-    if tui.mode != "scroll":
-        sys.stdout, sys.stderr = _sink, _sink
-    if tui.app.fatal_error:
-        raise RuntimeError(f"FATAL: {tui.app.fatal_error}")
-    for i in range(10):  # no keys: redraw at ~60fps; keys break out within ~1ms
+    for i in range(10):
         if i: time.sleep(0.001)  # inkey(timeout>0) sleeps in 10ms steps on Windows
         try:
             key = term.inkey(timeout=0, esc_delay=ESC_DELAY)
@@ -3081,6 +2986,48 @@ def _tui_loop(tui: TUI):
         if tui.keyls:
             break
 
+
+def _feed_request_editor(tui, inpt, request, panel_r):
+    """INSERT on a request: feed keys to its panel one at a time. Esc releases focus; keys after it run in NORMAL next frame."""
+    ctx = tui.current
+    keys, inpt._keys = inpt._keys, []
+    for i, k in enumerate(keys):
+        if not request.pending():
+            request.blur()
+            break
+        event = InputPass([k], inpt.n_printable)
+        if event.consume('KEY_CTRL_X'):
+            ctx.stop_early = True
+            request.blur()
+            break
+        request.panel.input(event, panel_r, request)
+        if event.consume('KEY_ESCAPE'):  # after input: the editor may flush held keys or emit Esc via a remap
+            request.blur()
+            tui.keyls[:0] = keys[i + 1:]  # rest runs in NORMAL next frame
+            break
+        if not request.pending() or tui.editing != (ctx, request):
+            request.blur()
+            break
+
+
+def _draw_chrome(tui, buf, inpt, transcript_r, transcript_inpt, blanks, list_r, header_r):
+    """Transcript first; it doesn't clip, so blank what it spilled into, then draw the list + header over it."""
+    tui.app.call("render_transcript", tui, buf, transcript_inpt, transcript_r)
+    for r in blanks:
+        buf.fill(r, ' ')
+    if list_r:
+        tui.app.call("render_list", tui, buf, inpt, list_r)
+    tui.app.call("render_header", tui, buf, header_r)
+
+
+def _tui_loop(tui: TUI):
+    term = tui.term
+    sys.stdout, sys.stderr = tui.stdout_sink, tui.stdout_sink
+    if tui.app.fatal_error:
+        raise RuntimeError(f"FATAL: {tui.app.fatal_error}")
+    _poll_keys(tui)
+
+    buf = tui.buf
     if buf.w != term.width or buf.h != term.height:
         buf = tui.buf = ScreenBuffer(term.width, term.height)
 
@@ -3105,11 +3052,6 @@ def _tui_loop(tui: TUI):
     if tui.current not in tui.contexts:
         tui.current = tui.contexts[0]
 
-    # Clipboard cleaning: collapse consecutive non-indentation spaces every frame.
-    # See CLIPBOARD_CLEANING and _try_clean_clipboard() for details.
-    if CLIPBOARD_CLEANING:
-        _try_clean_clipboard()
-
     if tui.ui_panel_stack and inpt.consume('KEY_ESCAPE'):
         tui.ui_panel_stack.pop()
     if tui.editing:
@@ -3123,42 +3065,18 @@ def _tui_loop(tui: TUI):
     ctx.last_seen = time.time()
     request = tui.request()
 
-    if tui.mode == "scroll":
-        if inpt._keys:
-            tui.mode = tui.prev_mode
-            tui.app.stdout.write(term.enter_fullscreen)
-            tui.app.stdout.flush()
-            sys.stdout, sys.stderr = _sink, _sink
-            buf.invalidate()
-        return
-
     main_h = term.height - 1  # last row: status line
     left_w = 0 if ctx._zoom else min(tui.list_w, term.width - 12)
     pad = 0 if ctx._zoom else 1
     x, w = left_w, term.width - left_w
     top = 0 if ctx._zoom else 1  # blank row above the list
     header_h = 1 if ctx._zoom else 3
+    header_r = Region(x, top, w, header_h)
+    header_blank = Region(x, 0, w, top + header_h)
     panel_r = Region(x, top + header_h, w, main_h - top - header_h)
 
     if request and tui.mode == "insert" and not tui.ui_panel_stack:
-        keys, inpt._keys = inpt._keys, []
-        for i, k in enumerate(keys):
-            if not request.pending():
-                request.blur()
-                break
-            event = InputPass([k], inpt.n_printable)
-            if event.consume('KEY_CTRL_X'):
-                ctx.stop_early = True
-                request.blur()
-                break
-            request.panel.input(event, panel_r, request)
-            if event.consume('KEY_ESCAPE'):  # after input: the editor may flush held keys or emit Esc via a remap
-                request.blur()
-                tui.keyls[:0] = keys[i + 1:]  # rest runs in NORMAL next frame
-                break
-            if not request.pending() or tui.editing != (ctx, request):
-                request.blur()
-                break
+        _feed_request_editor(tui, inpt, request, panel_r)
         request = tui.request()
 
     focused = tui.mode == "insert" and not tui.ui_panel_stack
@@ -3167,11 +3085,8 @@ def _tui_loop(tui: TUI):
         tui.transcript_r = panel_r
         panel_top = request.panel.top(panel_r, focused) if hasattr(request.panel, "top") else panel_r[1]
         transcript_r = Region(x + pad, panel_r[1], w - pad, max(0, panel_top - panel_r[1]))
-        tui.app.call("render_transcript", tui, buf, InputPass([]), transcript_r)  # doesn't clip; header + panel blank the spill
-        buf.fill(Region(x, 0, w, top + header_h), ' ')
-        if left_w:
-            tui.app.call("render_list", tui, buf, inpt, Region(0, top, left_w, main_h - top))
-        tui.app.call("render_header", tui, buf, Region(x, top, w, header_h))
+        list_r = Region(0, top, left_w, main_h - top) if left_w else None
+        _draw_chrome(tui, buf, inpt, transcript_r, InputPass([]), [header_blank], list_r, header_r)
         request.panel.draw(buf, panel_r, focused)
     else:
         input_box = ctx.get_input_box()
@@ -3180,14 +3095,8 @@ def _tui_loop(tui: TUI):
         footer_r = Region(bx, main_h - 1, bw, 1)
         div_y = input_r[1] - 1
         transcript_r = tui.transcript_r = Region(x + pad, top + header_h, w - pad, max(0, div_y - top - header_h))
-        # Transcript first; it doesn't clip, so blank what it spilled into above/below.
-        tui.app.call("render_transcript", tui, buf, focus_inpt, transcript_r)
-        buf.fill(Region(x, 0, w, top + header_h), ' ')
-        buf.fill(Region(bx, div_y, bw, main_h - div_y), ' ')
-        if left_w:
-            list_h = (div_y if box_r else main_h) - top
-            tui.app.call("render_list", tui, buf, inpt, Region(0, top, left_w, list_h))
-        tui.app.call("render_header", tui, buf, Region(x, top, w, header_h))
+        list_r = Region(0, top, left_w, (div_y if box_r else main_h) - top) if left_w else None
+        _draw_chrome(tui, buf, inpt, transcript_r, focus_inpt, [header_blank, Region(bx, div_y, bw, main_h - div_y)], list_r, header_r)
         _draw_input_frame(ctx, buf, box_r, x, w, div_y)
         if tui.app.call("render_input", tui, buf, focus_inpt, input_r, input_box) and tui.mode == "insert":
             tui.leave_editor()
@@ -3209,8 +3118,7 @@ def _tui_loop(tui: TUI):
         if inpt.consume('KEY_DOWN'): ctx._scroll_up = max(0, ctx._scroll_up - ARROW_SCROLL_SPEED)
         if tui.mode == "insert":
             if inpt.consume('KEY_CTRL_X') and ctx.is_running(): ctx.stop_early = True
-    if tui.mode != "scroll":  # a command may have left fullscreen this frame
-        buf.flush(term, tui.app.stdout)
+    buf.flush(term, tui.app.stdout)
 
 
 

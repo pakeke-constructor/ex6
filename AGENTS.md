@@ -35,7 +35,7 @@ Plugins give absolute control over everything, from orchestration to tools.
 Core:
 - `App`: plugin registry (commands, overrides, handlers, context hooks), theme, budget. `app.call(name, ...)` dispatches overridables/handleables.
 
-- `TUI`: holds contexts, `current`, mode (normal/insert/scroll), `zoom`, `favorite` (template for `n`), `ui_panel_stack` (modal draw fns). Main loop in `_tui_loop`.
+- `TUI`: holds contexts, `current`, mode (normal/insert), `zoom`, `favorite` (template for `n`), `ui_panel_stack` (modal draw fns). Main loop in `_tui_loop`.
 
 - `Context`: a single LLM conversation, plus the agent running it. See below.
 <Context>
@@ -152,6 +152,7 @@ UI / commands:
 - _ex6/z_highlight_markdown.py - output_renderer: markdown highlighting
 - _ex6/z_render_system_prompts.py - output_renderer: collapses system messages into a preview; first one also lists tools + schema token cost
 - _ex6/profiler.py - Profiling. Use this if you want to benchmark.
+- _ex6/clipboard_clean.py - daemon thread: while the TUI runs, collapses padding-space runs in copied text (keeps indentation). Opt out: `clipboard_clean.ENABLED = False`
 
 Not loaded (underscore-prefixed):
 - _ex6/_test.py - old test agent setup
