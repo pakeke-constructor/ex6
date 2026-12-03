@@ -1442,14 +1442,24 @@ class _HumanPanel:
         self.selected = (self.selected + delta) % len(self.options)
         self.selection_changed = True
 
-    def draw_content(self, buf, r):
-        th = self.ctx.app.theme
-        buf.fill(r, ' ')
-        if r[2] < 12 or r[3] < 5: return
+    def top(self, r, focused):
+        """Row where the panel starts; core draws the transcript above it."""
+        _, _, content_r = self.layout(r, focused)
+        return self.box(content_r)[0][1]
+
+    def box(self, r):
+        """Box fit to content, anchored above the input; plus its rows."""
+        if r[2] < 12 or r[3] < 5: return r, None
         box = r.shrink(0, 0, 1, 0)
         inner = box.shrink(3, 1)  # border + padding
-        rows = self.rows(inner[2], th)
-        box = box.shrink(0, max(0, inner[3] - 2 - len(rows)), 0, 0)  # fit content, anchored above the input
+        rows = self.rows(inner[2], self.ctx.app.theme)
+        return box.shrink(0, max(0, inner[3] - 2 - len(rows)), 0, 0), rows
+
+    def draw_content(self, buf, r):
+        th = self.ctx.app.theme
+        box, rows = self.box(r)
+        buf.fill(ex6.Region(r[0], box[1], r[2], r[1] + r[3] - box[1]), ' ')
+        if rows is None: return
         inner = box.shrink(3, 1)
         body = inner.shrink(0, 2, 0, 0)  # below title + blank line
         self.scroll_to_selection(len(rows), body[3])

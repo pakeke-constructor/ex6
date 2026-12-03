@@ -22,7 +22,6 @@ Context overhead (can't be removed without --bare, which needs an API key):
 - system: "You are a Claude agent, built on Anthropic's Claude Agent SDK."
 - first user msg: <system-reminder>s with environment (cwd, platform, OS), model name, date.
 - small "<total_tokens> left" reminders appended to some turns.
-See _notes/claude-p-findings.md.
 """
 import atexit
 import base64

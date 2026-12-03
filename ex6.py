@@ -3165,6 +3165,10 @@ def _tui_loop(tui: TUI):
     focus_inpt = inpt if focused else InputPass([])  # unfocused: read-only
     if request:
         tui.transcript_r = panel_r
+        panel_top = request.panel.top(panel_r, focused) if hasattr(request.panel, "top") else panel_r[1]
+        transcript_r = Region(x + pad, panel_r[1], w - pad, max(0, panel_top - panel_r[1]))
+        tui.app.call("render_transcript", tui, buf, InputPass([]), transcript_r)  # doesn't clip; header + panel blank the spill
+        buf.fill(Region(x, 0, w, top + header_h), ' ')
         if left_w:
             tui.app.call("render_list", tui, buf, inpt, Region(0, top, left_w, main_h - top))
         tui.app.call("render_header", tui, buf, Region(x, top, w, header_h))
