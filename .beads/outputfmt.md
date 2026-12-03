@@ -1,10 +1,14 @@
-# outputfmt: condense GDScript read_headers / git_working_tree / search output
-Status: parked (user wants to discuss; don't code yet)
+# condense GDScript read_headers / git_working_tree / search output
+status: parked
+priority: 2
+created: 2026-11-04 19:44
+
+Parked: user wants to discuss; don't code yet.
 
 ## Motivation (user's words)
 "look for common patterns that agents do that could be done with way less tokens. (Via smarter tools, or more condensed output.)"
 On read_headers: "We will maybe want to replace the lua annotation stuff with typescript-style annotations, perhaps? do a pre-process step somehow? (Luau is in the training data so it's not too bad. My biggest concern is the complexity)"
-This is item 7 of `.plans/invokelogs.md`, the one the user said matters most to get right.
+This is item 7 of `.beads/invokelogs.md`, the one the user said matters most to get right.
 
 ## Data (analysis.db, Opus + Astra, 10-29..11-04)
 read_headers results stay in context for ~13M carried chars. Lua (`src/g.lua`) is done (annotations folded into Luau-style sigs). GDScript:

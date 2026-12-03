@@ -1,5 +1,9 @@
-# web_tools: complete map of Claude-in-Chrome (MCP) tools, as reference for ex6 custom web tools
-Status: reference
+# complete map of Claude-in-Chrome (MCP) tools, as reference for ex6 custom web tools
+status: parked
+priority: 2
+created: 2026-12-01 21:00
+
+Reference doc, not a task.
 
 Source: tool schemas loaded via ToolSearch in Claude Code (2026-12-01) + a live test on example.com.
 "Observed" = verified live. Everything else is from schema/descriptions.

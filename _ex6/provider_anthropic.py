@@ -17,7 +17,6 @@ state worth preserving. When anything is off, we throw it away and rebuild from
 history. That costs a lost prompt cache; trying to repair a confused process
 costs far more, and is where bugs hide. Keeping the moving parts few (one
 consumer, state derived from history) is what keeps that guarantee cheap.
-See .plans/anthropic-worker.md.
 
 Context overhead (can't be removed without --bare, which needs an API key):
 - system: "You are a Claude agent, built on Anthropic's Claude Agent SDK."

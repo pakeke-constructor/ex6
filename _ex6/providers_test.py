@@ -14,7 +14,7 @@ Loaded as a plugin too, but import has no side effects (own App is built inside 
 openrouter is opt-in: costs real money. Exit code 1 on any FAIL. WARN = degraded but not broken.
 Every run appends one JSON line per provider (all checks + numbers) to
 <ex6.get_folder("providers_test")>/test-logs.jsonl. Compare against past runs to spot drift
-(e.g. overhead tokens creeping up, cache ratios dropping). See .plans/provider-tests.md.
+(e.g. overhead tokens creeping up, cache ratios dropping).
 """
 import json
 import random

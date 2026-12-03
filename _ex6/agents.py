@@ -6,6 +6,7 @@ from _ex6 import provider_openai, provider_anthropic
 from _ex6.models import M
 from _ex6.tools import read_headers, read_body, glob, search, write_file, read_file, read_image, ask_user_question, handoff, COMMANDLINE_TOOL, git_working_tree, explore_agent, subagent, AGENTS_MD, ENV_PROMPT, edit_file
 from _ex6.skills import load_skill
+from _ex6.beads import BD_PROMPT
 from _ex6.web_tools import websearch_agent
 from _ex6.reminders import context_usage_reminder, time_reminder
 import ex6
@@ -43,26 +44,7 @@ ALWAYS check changes afterwards. (Check git diff and/or run tests)
 - If your approach is blocked, don't brute force. Step back, try a different angle, or ask.
 - Avoid backwards-compatibility hacks. If something is unused, delete it.
 
-<plans>
-The `.plans/**` folder is a list of markdown files, representing plans.
-
-If the user asks to plan stuff, or if you want to plan, write a concisely named `.md` file into the `.plans/` folder.
-Eg: `.plans/buffers1.md`. (This plan is called "buffers1"; Make sure the name is easy to type.)
-
-Glob/grep the `.plans/` folder if you want to see existing plans.
-
-Guidelines for writing a good plan:
-- Line 1: `# name: short title`. Line 2: `Status: active`, `Status: blocked on <plan-name or reason>`, or `Status: parked`.
-- Use the words of the user; this prevents deviation.
-- ALWAYS include the overarching motivation / reasoning from the perspective of the product or codebase
-- If neccessary, include a bulletpointed list of relevant files. This way, future agents don't need to look for them.
-
-Guidelines for executing a plan:
-- The plan motivation and instructions from the user take precedence over plan details.
-- Plans are usually not final; if you find a smarter/more robust way to do something, do it.
-- When done, delete/remove the plan file.
-- If you stop before finishing: delete the finished parts, keep only the remaining work, and update Status. A half-done plan should read like a fresh, smaller plan.
-</plans>
+""" + BD_PROMPT + """
 
 <subagents>
 Subagents are delegation tools for self-contained, focused subtasks. Default to doing work yourself.

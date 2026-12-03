@@ -1905,8 +1905,8 @@ def subagent(ctx: ex6.Context, msg: str, fork: bool = True) -> ex6.Operation:
     With fork=True, your agent is identically smart as you, so you shouldn't feel the need to instruct it.
     Delegate the outcome, not every implementation step.
     <example>
-    BAD: "Implement checkpointing from .plans/deploy.md. Runtime must be isolated; begin_run must require ... ... (400 tokens wasted) ..."
-    GOOD: "Implement the checkpoint/publication/run-boundary section of .plans/deploy.md."
+    BAD: "Implement checkpointing from .beads/deploy.md. Runtime must be isolated; begin_run must require ... ... (400 tokens wasted) ..."
+    GOOD: "Implement the checkpoint/publication/run-boundary section of .beads/deploy.md."
     </example>
     """
     if "tools:subagent_depth" in ctx.data:

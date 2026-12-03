@@ -25,16 +25,29 @@ Description...
 - 2026-12-03 14:02: progress, findings, close reason"""
 
 BD_PROMPT = f"""<beads>
-Beads is our file-based task tracker: one markdown file per issue in `.beads/<id>.md`.
+Beads is our file-based task tracker: one markdown file per issue (task or plan) in `.beads/<id>.md`.
 `python {Path(__file__).as_posix()} ready|list [closed]|new name "Title"|sub parent-id "Title"`
-- ready: unblocked open issues by priority. Pick work from here.
-- new: creates issue `.beads/<name>.md` and prints its path. Name: short, lowercase, easy to type (eg `buffers1`).
+- ready: unblocked open (not parked) issues by priority. Pick work from here.
+- new: creates issue `.beads/<name>.md` and prints its path. Eg: `new buffers1 "..."` (This issue is called "buffers1"; Make sure the name is easy to type.)
 - sub: creates sub-issue `<parent-id>.N` (eg `buffers1.1`) and prints its path.
-Always use new/sub; never create issue files by hand.
-Edit the file for everything else. Split big work into sub-issues; a parent is blocked until they're closed.
-status: open|in_progress|closed. priority: 0 (highest)..4. deps: ids that block this issue.
+Always use new/sub; never create issue files by hand. Edit the file for everything else.
 Output lines starting with `!` are problems: fix them.
+
+If the user asks to plan stuff, or if you want to plan, create an issue.
+Split big work into sub-issues; a parent is blocked until they're closed.
+status: open|in_progress|parked|closed. priority: 0 (highest)..4. deps: ids that block this issue.
 {FORMAT}
+
+Guidelines for writing a good issue:
+- Use the words of the user; this prevents deviation.
+- ALWAYS include the overarching motivation / reasoning from the perspective of the product or codebase
+- If neccessary, include a bulletpointed list of relevant files. This way, future agents don't need to look for them.
+
+Guidelines for executing an issue:
+- The issue motivation and instructions from the user take precedence over issue details.
+- Issues are usually not final; if you find a smarter/more robust way to do something, do it.
+- When done, set `status: closed` and add a note with the close reason.
+- If you stop before finishing: close finished sub-issues or delete the finished parts, keep only the remaining work, and add a note. A half-done issue should read like a fresh, smaller issue.
 </beads>"""
 
 
@@ -118,7 +131,7 @@ def run(args):
     beads = _all()
     cmd = args[0] if args else ""
     if cmd == "ready":
-        return _list(beads, lambda b: b["status"] != "closed" and not _blockers(b, beads))
+        return _list(beads, lambda b: b["status"] not in ("closed", "parked") and not _blockers(b, beads))
     if cmd == "list":
         closed = args[1:] == ["closed"]
         return _list(beads, lambda b: (b["status"] == "closed") == closed)

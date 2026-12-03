@@ -1,5 +1,7 @@
-# rewind: agent-controlled context rewind (checkpoint / rewind)
-Status: active
+# agent-controlled context rewind (checkpoint / rewind)
+status: open
+priority: 2
+created: 2026-11-04 21:59
 
 ## Motivation
 Agents can't manage their own context except via subagents (briefing cost, no shared context) and handoff (nukes everything).

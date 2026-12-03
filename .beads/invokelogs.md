@@ -1,5 +1,7 @@
-# invokelogs: agent improvements found in invoke logs (leftovers)
-Status: parked
+# agent improvements found in invoke logs (leftovers)
+status: parked
+priority: 2
+created: 2026-10-28 21:54
 
 ## Motivation (user's words)
 "go over all the logs for the past few days ... see if there are any obvious improvements we can make to our agents."
@@ -9,7 +11,7 @@ Only anth_OPUS (claude-opus-5.5) and oai_ASTRA (gpt-6-astra) matter; gpt-6-luna 
 ## Pipeline
 `python scripts/invoke_insights.py` builds `analysis.db` next to `invokes.db`, with one row per tool call: its arguments, its result, and how many later invokes re-sent that result. `... dump <invoke_id>` prints a single transcript. 95% of Opus input is cache hits, so cost is roughly context size times number of invokes, and repeated results are the main thing to cut.
 
-Done: AfterOtherTools, AGENTS.md re-reads, condense, bash cwd hint. Split out: `.plans/batching.md`, `.plans/outputfmt.md`. Full-file reads: no real fix.
+Done: AfterOtherTools, AGENTS.md re-reads, condense, bash cwd hint. Split out: `.plans/batching.md` (gone), `.beads/outputfmt.md`. Full-file reads: no real fix.
 
 ## Remaining small items
 - `handoff` with `ready=False` costs an extra round trip at about 90k context (31 times). Put the guidelines in the tool description.
