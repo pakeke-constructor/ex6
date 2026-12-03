@@ -1,21 +1,22 @@
 '''
 beads.py: hyper-minimal beads. One markdown file per issue, `.beads/<id>.md`; agents edit them with file tools.
-CLI covers the rest: `python beads.py ready | list [closed] | new "Title" [parent]`. See BD_PROMPT (give it to agents).
-Sub-issues (`bd-a1b2.1`) block their parent. `/beads` lists open issues.
+CLI covers the rest: `python beads.py ready | list [closed] | new name "Title" | sub parent "Title"`. See BD_PROMPT (give it to agents).
+Ids are short typeable names (`buffers1`); sub-issues (`buffers1.1`) block their parent. `/beads` lists open issues.
 '''
 
 import re
-import secrets
 import sys
 import time
 from pathlib import Path
 
-ID_RE = re.compile(r"bd-[0-9a-f]{4,}(\.\d+)*")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+ID_RE = re.compile(NAME_RE.pattern + r"(\.\d+)*")
+USAGE = 'usage: beads.py ready | list [closed] | new name "Title" | sub parent-id "Title"'
 
 FORMAT = """# Title
 status: open
 priority: 2
-deps: bd-a1b2 bd-c3d4
+deps: render2 buffers1.2
 created: 2026-12-03 14:02
 
 Description...
@@ -25,9 +26,11 @@ Description...
 
 BD_PROMPT = f"""<beads>
 Beads is our file-based task tracker: one markdown file per issue in `.beads/<id>.md`.
-`python {Path(__file__).as_posix()} ready|list [closed]|new "Title" [parent-id]`
+`python {Path(__file__).as_posix()} ready|list [closed]|new name "Title"|sub parent-id "Title"`
 - ready: unblocked open issues by priority. Pick work from here.
-- new: creates an issue (or sub-issue bd-a1b2.1 of a parent) and prints its path. Always use it; never create issue files by hand.
+- new: creates issue `.beads/<name>.md` and prints its path. Name: short, lowercase, easy to type (eg `buffers1`).
+- sub: creates sub-issue `<parent-id>.N` (eg `buffers1.1`) and prints its path.
+Always use new/sub; never create issue files by hand.
 Edit the file for everything else. Split big work into sub-issues; a parent is blocked until they're closed.
 status: open|in_progress|closed. priority: 0 (highest)..4. deps: ids that block this issue.
 Output lines starting with `!` are problems: fix them.
@@ -66,7 +69,7 @@ def _problems(beads):
     out = []
     for k, b in beads.items():
         if not ID_RE.fullmatch(k):
-            out.append(f"! .beads/{k}.md: bad name, issues must be made with `new`")
+            out.append(f"! .beads/{k}.md: bad name, issues must be made with `new`/`sub`")
         if "." in k and k.rsplit(".", 1)[0] not in beads:
             out.append(f"! {k}: parent {k.rsplit('.', 1)[0]} does not exist")
         for d in b["deps"]:
@@ -87,18 +90,24 @@ def _list(beads, keep):
     return _problems(beads) + (lines or ["(none)"])
 
 
-def _new(beads, title, parent):
-    if parent is None:
-        bead_id = "bd-" + secrets.token_hex(2)
-        while bead_id in beads:
-            bead_id = "bd-" + secrets.token_hex(3)
-    else:
-        if parent not in beads:
-            return [f"! parent {parent} does not exist"]
-        n = 1
-        while f"{parent}.{n}" in beads:
-            n += 1
-        bead_id = f"{parent}.{n}"
+def _new(beads, bead_id, title):
+    if not NAME_RE.fullmatch(bead_id):
+        return [f"! bad name {bead_id}: use lowercase letters, digits, - or _"]
+    if bead_id in beads:
+        return [f"! {bead_id} already exists"]
+    return _create(bead_id, title)
+
+
+def _sub(beads, parent, title):
+    if parent not in beads:
+        return [f"! parent {parent} does not exist"]
+    n = 1
+    while f"{parent}.{n}" in beads:
+        n += 1
+    return _create(f"{parent}.{n}", title)
+
+
+def _create(bead_id, title):
     path = _dir() / f"{bead_id}.md"
     _dir().mkdir(exist_ok=True)
     path.write_text(f"# {title}\nstatus: open\npriority: 2\ncreated: {time.strftime('%Y-%m-%d %H:%M')}\n", encoding="utf-8")
@@ -113,9 +122,11 @@ def run(args):
     if cmd == "list":
         closed = args[1:] == ["closed"]
         return _list(beads, lambda b: (b["status"] == "closed") == closed)
-    if cmd == "new" and len(args) in (2, 3):
-        return _new(beads, args[1], args[2] if len(args) == 3 else None)
-    return ['usage: beads.py ready | list [closed] | new "Title" [parent-id]']
+    if cmd == "new" and len(args) == 3:
+        return _new(beads, args[1], args[2])
+    if cmd == "sub" and len(args) == 3:
+        return _sub(beads, args[1], args[2])
+    return [USAGE]
 
 
 def beads(tui):
