@@ -1,7 +1,8 @@
 '''
 beads.py: hyper-minimal beads. One markdown file per issue, `.beads/<id>.md`; agents edit them with file tools.
-CLI covers the rest: `python beads.py ready | list [closed] | new name "Title" | sub parent "Title"`. See BD_PROMPT (give it to agents).
-Ids are short typeable names (`buffers1`); sub-issues (`buffers1.1`) block their parent. `/beads` lists open issues.
+CLI covers the rest: `python beads.py ready | list | new name "Title" | sub parent "Title"`. See BD_PROMPT (give it to agents).
+Ids are short typeable names (`buffers1`); sub-issues (`buffers1.1`) block their parent. `/beads` lists issues.
+Closing an issue deletes its file (git keeps history), so a missing dep counts as done.
 '''
 
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 ID_RE = re.compile(NAME_RE.pattern + r"(\.\d+)*")
-USAGE = 'usage: beads.py ready | list [closed] | new name "Title" | sub parent-id "Title"'
+USAGE = 'usage: beads.py ready | list | new name "Title" | sub parent-id "Title"'
 
 FORMAT = """# Title
 status: open
@@ -26,8 +27,9 @@ Description...
 
 BD_PROMPT = f"""<beads>
 Beads is our file-based task tracker: one markdown file per issue (task or plan) in `.beads/<id>.md`.
-`python {Path(__file__).as_posix()} ready|list [closed]|new name "Title"|sub parent-id "Title"`
+`python {Path(__file__).as_posix()} ready|list|new name "Title"|sub parent-id "Title"`
 - ready: unblocked open (not parked) issues by priority. Pick work from here.
+- list: all issues.
 - new: creates issue `.beads/<name>.md` and prints its path. Eg: `new buffers1 "..."` (This issue is called "buffers1"; Make sure the name is easy to type.)
 - sub: creates sub-issue `<parent-id>.N` (eg `buffers1.1`) and prints its path.
 Always use new/sub; never create issue files by hand. Edit the file for everything else.
@@ -35,7 +37,7 @@ Output lines starting with `!` are problems: fix them.
 
 If the user asks to plan stuff, or if you want to plan, create an issue.
 Split big work into sub-issues; a parent is blocked until they're closed.
-status: open|in_progress|parked|closed. priority: 0 (highest)..4. deps: ids that block this issue.
+status: open|in_progress|parked. priority: 0 (highest)..4. deps: ids that block this issue.
 {FORMAT}
 
 Guidelines for writing a good issue:
@@ -46,7 +48,7 @@ Guidelines for writing a good issue:
 Guidelines for executing an issue:
 - The issue motivation and instructions from the user take precedence over issue details.
 - Issues are usually not final; if you find a smarter/more robust way to do something, do it.
-- When done, set `status: closed` and add a note with the close reason.
+- When done, close it: delete the file and put the close reason in the commit message. Missing deps count as done.
 - If you stop before finishing: close finished sub-issues or delete the finished parts, keep only the remaining work, and add a note. A half-done issue should read like a fresh, smaller issue.
 </beads>"""
 
@@ -75,7 +77,7 @@ def _all():
 def _blockers(b, beads):
     deps = [d for d in b["deps"] if d in beads]
     deps += [k for k in beads if k.startswith(b["id"] + ".")]
-    return [d for d in deps if beads[d]["status"] != "closed"]
+    return deps
 
 
 def _problems(beads):
@@ -85,9 +87,6 @@ def _problems(beads):
             out.append(f"! .beads/{k}.md: bad name, issues must be made with `new`/`sub`")
         if "." in k and k.rsplit(".", 1)[0] not in beads:
             out.append(f"! {k}: parent {k.rsplit('.', 1)[0]} does not exist")
-        for d in b["deps"]:
-            if d not in beads:
-                out.append(f"! {k}: dep {d} does not exist")
     return out
 
 
@@ -97,7 +96,7 @@ def _list(beads, keep):
     for b in shown:
         s = f"{b['id']} [P{b['priority']} {b['status']}] {b['title']}"
         blk = _blockers(b, beads)
-        if blk and b["status"] != "closed":
+        if blk:
             s += f" (blocked by {' '.join(blk)})"
         lines.append(s)
     return _problems(beads) + (lines or ["(none)"])
@@ -131,10 +130,9 @@ def run(args):
     beads = _all()
     cmd = args[0] if args else ""
     if cmd == "ready":
-        return _list(beads, lambda b: b["status"] not in ("closed", "parked") and not _blockers(b, beads))
+        return _list(beads, lambda b: b["status"] != "parked" and not _blockers(b, beads))
     if cmd == "list":
-        closed = args[1:] == ["closed"]
-        return _list(beads, lambda b: (b["status"] == "closed") == closed)
+        return _list(beads, lambda b: True)
     if cmd == "new" and len(args) == 3:
         return _new(beads, args[1], args[2])
     if cmd == "sub" and len(args) == 3:
