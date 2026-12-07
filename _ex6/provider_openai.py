@@ -169,6 +169,63 @@ NATIVE_TOOLS = {"web_search": {"type": "web_search", "external_web_access": True
 WEB_TOOLS = [WEB_SEARCH]
 
 
+def _codex_stream(app, **kw):
+    """Start a streamed Codex Responses request, refreshing the token once on 401."""
+    access_token, account_id = _codex_auth()
+
+    def start(token):
+        raw = _codex_client(token, account_id).responses.with_raw_response.create(stream=True, **kw)
+        _capture_usage(raw.headers, app)
+        return raw.parse()
+
+    try:
+        return start(access_token)
+    except openai.AuthenticationError:
+        app.debug_print("[codex] 401 — refreshing token")
+        return start(_refresh_codex_token(access_token, app.debug_print))
+
+
+IMAGE_MODEL = "gpt-5.6-terra"  # drives the image_generation tool; any Codex model works
+_IMAGE_FORMATS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
+
+
+def generate_image(ctx: ex6.Context, prompt: str, path: str, background: str = "auto") -> ex6.ToolResult:
+    """Generate an image from a prompt and save it to path (.png, .jpg, .webp). You will see the result.
+    Output size is chosen by the generator; resize afterwards if you need exact dimensions.
+    background: auto | transparent | opaque."""
+    from _ex6.tools import _approve, read_image
+    fmt = _IMAGE_FORMATS.get(os.path.splitext(path)[1].lower())
+    if not fmt:
+        raise ValueError(f"path must end in one of {', '.join(_IMAGE_FORMATS)}")
+    p = ctx.resolve(path)
+    title = f"Generate image: {path}" + (" (overwrite)" if os.path.exists(p) else "")
+    denial = _approve(ctx, "generate_image", {"prompt": prompt, "path": path}, title, lines=prompt.splitlines())
+    if denial:
+        raise ValueError(f"User denied your generate_image request, with reason: {denial}")
+
+    stream = _codex_stream(
+        ctx.app, model=IMAGE_MODEL, instructions="Generate the requested image.",
+        input=[{"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}],
+        tools=[{"type": "image_generation", "output_format": fmt, "background": background}],
+        tool_choice={"type": "image_generation"}, extra_body={"store": False}, timeout=300)
+    item = None
+    for event in stream:
+        if event.type == "response.output_item.done" and event.item.type == "image_generation_call":
+            item = event.item.model_dump(exclude_none=True)
+        elif event.type in ("response.failed", "error"):
+            raise RuntimeError(getattr(getattr(event, "response", None), "error", None) or getattr(event, "message", event.type))
+    if not item or not item.get("result"):
+        raise RuntimeError(f"no image returned (status: {item and item.get('status')})")
+
+    d = os.path.dirname(p)
+    if d: os.makedirs(d, exist_ok=True)
+    with open(p, "wb") as f:
+        f.write(base64.b64decode(item["result"]))
+    result = read_image(ctx, path)
+    result.text = f"Saved image {path}\nRevised prompt: {item.get('revised_prompt', prompt)}\n" + result.text.split("\n", 1)[1]
+    return result
+
+
 @ex6.handler
 def invoke_llm(ctx: ex6.Context):
     if ctx.model.startswith("openai/") and ":" not in ctx.model:
@@ -192,7 +249,6 @@ def invoke_openai(ctx: ex6.Context):
         yield result
         return
     tools += [NATIVE_TOOLS[n] for n in ctx.get_native_tools()]
-    access_token, account_id = _codex_auth()
 
     # ChatGPT backend routes cache affinity by the `session-id` header (codex-rs headers.rs), not the body key alone.
     if "openai:cache_key" not in ctx.data:
@@ -203,29 +259,19 @@ def invoke_openai(ctx: ex6.Context):
     if ctx.reasoning != "none":
         kw["reasoning"] = {"effort": ctx.reasoning, "summary": "auto"}
 
-    def start(token):
-        raw = _codex_client(token, account_id).responses.with_raw_response.create(
+    ctx.app.debug_print(f"[codex] model={ctx.model} items={len(input_items)}")
+    try:
+        stream = _codex_stream(
+            ctx.app,
             model=ctx.model.split("/", 1)[1],
             instructions=instructions,
             input=input_items,
             tools=tools or openai.NOT_GIVEN,
-            stream=True,
             extra_body=body,
             extra_headers={"session-id": cache_key, "thread-id": cache_key},
             timeout=120,
             **kw,
         )
-        _capture_usage(raw.headers, ctx.app)
-        return raw.parse()
-
-    ctx.app.debug_print(f"[codex] model={ctx.model} items={len(input_items)}")
-    try:
-        try:
-            stream = start(access_token)
-        except openai.AuthenticationError:
-            # Access token expired — refresh via the OAuth refresh token and retry once.
-            ctx.app.debug_print("[codex] 401 — refreshing token")
-            stream = start(_refresh_codex_token(access_token, ctx.app.debug_print))
     except Exception as e:
         ctx.app.debug_print(f"[codex] API EXCEPTION: {e}")
         result = ex6.LLMResult(error=str(e))

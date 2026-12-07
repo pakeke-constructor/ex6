@@ -139,7 +139,7 @@ Tools / agents:
 Providers / models:
 - _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB), /usage.
 - _ex6/provider_openrouter.py - openrouter provider, fallback invoke_llm handler (order=100) for every model. Also cache_manually, supports_audio handler.
-- _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH
+- _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image)
 - _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH
 - _ex6/providers_test.py - smoke test for silent provider failures (caching, tool args/results, images, protocol drift).
 - _ex6/models.py - model registry `M` (ModelInfo: id, ctx window, pricing)
