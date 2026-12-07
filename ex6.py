@@ -2658,7 +2658,7 @@ class TUI:
             def getch(decode_latin1=False):
                 # HACK/MONKEYPATCH: handle invalid chars in terminal.
                 char = msvcrt.getwch()
-                if char in {'\x00', '\xe0'}:
+                if char in {'\x00', '\xe0'} and msvcrt.kbhit():  # special-key prefix; a typed 'à' is a lone '\xe0'
                     char += msvcrt.getwch()
                 return char
             self.term.getch = getch
