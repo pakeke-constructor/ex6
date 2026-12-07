@@ -1709,11 +1709,7 @@ def _condense_output(out: str) -> str:
     return CONDENSE_FOOTER.format(before=len(out), after=len(text), path=path.replace("\\", "/")) + text
 
 
-MAX_TIMEOUT = 300  # seconds; long-horizon runs (nobody waiting) are uncapped
-
-
-def _cap_timeout(ctx, timeout):
-    return timeout if ctx.app.long_horizon else min(timeout, MAX_TIMEOUT)
+MAX_TIMEOUT = 300  # seconds; also unattended: longer waits were only sleep-polls
 
 
 def _timed_out(timeout, out):
@@ -1727,7 +1723,7 @@ def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operati
     """Run a Bash command (Git Bash on Windows), returning stdout + stderr.
     Use for: running tests, checking git status, installing packages, etc.
     Each call is a fresh shell, already in the project cwd; don't `cd` there.
-    timeout: max seconds to wait (default 30; capped at 300 unless unattended). Run longer jobs in the background and check back.
+    timeout: max seconds to wait (default 30; capped at 300). Run longer jobs in the background and check back.
     Long output is condensed; the full output is saved to a file named in the footer.
     Note: `grep -r`/`find`/`du` crawl ignored dirs (node_modules, .godot) and can take minutes; prefer `git grep` or the search tool.
 
@@ -1745,7 +1741,7 @@ def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operati
         exe = shutil.which("bash")
         if not exe:
             return "ERROR: bash not found"
-    timeout = _cap_timeout(ctx, timeout)
+    timeout = min(timeout, MAX_TIMEOUT)
     denial = _approve_command(ctx, "bash", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your bash request, with reason: {denial}")
     if not _IS_WINDOWS:
@@ -1770,14 +1766,14 @@ def powershell(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.O
     """Run a PowerShell command and return its output (stdout + stderr combined). Windows only.
     Use for: running tests, checking git status, installing packages, etc.
     Each call is a fresh shell, already in the project cwd; don't `cd` there.
-    timeout: max seconds to wait (default 30; capped at 300 unless unattended). Run longer jobs in the background and check back.
+    timeout: max seconds to wait (default 30; capped at 300). Run longer jobs in the background and check back.
     Long output is condensed; the full output is saved to a file named in the footer."""
     if not _IS_WINDOWS:
         raise RuntimeError("powershell is Windows-only")
     exe = shutil.which("pwsh") or shutil.which("powershell")
     if not exe:
         return "ERROR: powershell not found"
-    timeout = _cap_timeout(ctx, timeout)
+    timeout = min(timeout, MAX_TIMEOUT)
     denial = _approve_command(ctx, "powershell", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your powershell request, with reason: {denial}")
     return _windows_shell(ctx, [exe, "-NoProfile", "-NonInteractive", "-Command", command],
