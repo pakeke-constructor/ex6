@@ -11,6 +11,7 @@ from _ex6.skills import load_skill, refresh_skill_doc
 from _ex6.agents import OPUS, READ, WRITE, SHELL, SUBAGENTS
 from _ex6.reminders import context_usage_reminder
 from _ex6.commands import format_context
+from _ex6 import beads
 import ex6
 from ex6 import Context, Message
 import time
@@ -23,29 +24,6 @@ import subprocess
 import re
 import git
 import pyperclip
-
-
-
-# Task file: markdown, one `##` heading per task (ignored inside ``` fences); title optional.
-# Each task is the raw text, heading line included.
-
-def split_tasks(text):
-    preamble, tasks, in_fence = "", [], False
-    for line in text.splitlines(keepends=True):
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-        if not in_fence and (line.startswith("## ") or line.rstrip() == "##"):
-            tasks.append(line)
-        elif tasks:
-            tasks[-1] += line
-        else:
-            preamble += line
-    return preamble, tasks
-
-
-def join_tasks(preamble, tasks):
-    return preamble + "".join(tasks)
-
 
 
 
@@ -304,14 +282,6 @@ def read_text(path):
 
 
 
-def pop_task(path):
-    preamble, tasks = split_tasks(read_text(path))
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        f.write(join_tasks(preamble, tasks[1:]))
-    os.replace(path + ".tmp", path)
-
-
-
 def make_new_git_branch(repo, base_branch):
     if repo.is_dirty(untracked_files=True):
         raise RuntimeError("working tree dirty")
@@ -361,16 +331,6 @@ Fix the added/changed lines: rewrite or delete them. Don't touch the rest. If th
 """)
 
 
-def clean_task(t):
-    """Drop a bare `##` heading so untitled tasks are just their description."""
-    head, _, rest = t.partition("\n")
-    return rest.strip() if head.strip() == "##" else t.strip()
-
-
-def task_title(t):
-    return t.strip().splitlines()[0].removeprefix("## ").strip()[:72]
-
-
 def archive(t, tag):
     """Move this task's context dumps + .workspace into a new history folder. Leaves no _pending behind."""
     audit = os.path.join(HISTORY_DIR, f"{time.strftime('%Y%m%d_%H%M%S')}_{tag}")
@@ -383,18 +343,20 @@ def archive(t, tag):
     return audit
 
 
-def fail_task(repo, t, agents, error):
+def fail_task(repo, title, agents, error):
     """Commit the failed attempt on its branch (for audit); the task is then retried from scratch."""
     repo.git.add(A=True)
-    repo.git.commit("--allow-empty", m=f"horizon failed: {task_title(t)}\n\n{error}")
+    repo.git.commit("--allow-empty", m=f"horizon failed: {title}\n\n{error}")
     for ctx in agents:
         dump_context(ctx) # dumps + .workspace survive; archived with the next successful attempt
         ctx.clear()
         ctx.purge_cache()
 
 
-def finalize_task(repo, branch, tasks_path, t, agents, base_branch):
-    title = task_title(t)
+def finalize_task(repo, branch, bead, t, agents, base_branch):
+    """Pop the bead (delete its file) in the task commit, then merge."""
+    title = bead["title"]
+    bead["path"].unlink(missing_ok=True)
     repo.git.add(A=True)
     repo.git.commit("--allow-empty", m=f"horizon: {title}")
     diff = repo.git.diff(base_branch, "HEAD")
@@ -402,14 +364,10 @@ def finalize_task(repo, branch, tasks_path, t, agents, base_branch):
         dump_context(ctx)
     repo.git.checkout(base_branch)
     repo.git.merge(branch, "--no-ff", m=f"horizon merge: {title}")
-    pop_task(tasks_path)
 
     audit = archive(t, repo.head.commit.hexsha[:7])
     with open(os.path.join(audit, "changes.diff"), "w", encoding="utf-8") as f:
         f.write(diff)
-    repo.git.add(A=True) # popped tasks file (if tracked)
-    if repo.is_dirty():
-        repo.git.commit(m=f"horizon audit: {title}")
 
     for ctx in agents:
         ctx.clear()
@@ -437,25 +395,25 @@ def finalize_task(repo, branch, tasks_path, t, agents, base_branch):
 #
 #
 
-def default_pipeline(repo, agents, t, preamble, base_branch):
+def default_pipeline(repo, agents, t, base_branch):
     """Per-task work. May edit/stage/commit on the task branch; see check_git_state."""
     main = agents["main"]
     review_agent = agents["review"]
     doc = agents["doc"]
 
-    summary = run(main, f"{preamble.strip()}\n\n{t}".strip())
+    summary = run(main, t)
     feedback = review(repo, review_agent, t, summary, base_branch)
     if feedback:
         fix_review(main, feedback)
     update_docs(repo, doc, t, base_branch)
 
 
-def barebones_pipeline(repo, agents, t, preamble, base_branch):
+def barebones_pipeline(repo, agents, t, base_branch):
     """Same as default, but no review."""
     main = agents["main"]
     doc = agents["doc"]
 
-    run(main, f"{preamble.strip()}\n\n{t}".strip())
+    run(main, t)
     update_docs(repo, doc, t, base_branch)
 
 #
@@ -474,25 +432,26 @@ def barebones_pipeline(repo, agents, t, preamble, base_branch):
 #
 #
 
-def horizon_loop(tasks_path, agents, pipeline, base_branch):
+def horizon_loop(agents, pipeline, base_branch):
     repo = git.Repo()
     failures = 0
     shutil.rmtree(PENDING_DIR, ignore_errors=True) # stale dumps from an aborted run / stray handoffs; archive() empties it after every task
     while failures < 3:
-        preamble, tasks = split_tasks(read_text(tasks_path))
-        if not tasks: return
-        t = clean_task(tasks[0])
+        ready = beads.ready()
+        if not ready: return
+        bead = ready[0]
+        t = read_text(bead["path"])
 
         branch, base_sha = make_new_git_branch(repo, base_branch)
         try:
-            pipeline(repo, agents, t, preamble, base_branch)
+            pipeline(repo, agents, t, base_branch)
             check_git_state(repo, branch, base_sha, base_branch)
         except Exception:
             check_git_state(repo, branch, base_sha, base_branch) # refs moved: fatal, don't commit the failure anywhere
-            fail_task(repo, t, agents.values(), traceback.format_exc())
+            fail_task(repo, bead["title"], agents.values(), traceback.format_exc())
             failures += 1
             continue
-        finalize_task(repo, branch, tasks_path, t, agents.values(), base_branch) # errors after merge are fatal, never retried
+        finalize_task(repo, branch, bead, t, agents.values(), base_branch) # errors after merge are fatal, never retried
         failures = 0
     archive(t, "failed")
     raise RuntimeError("3 failures in a row; stopping")
@@ -501,15 +460,12 @@ def horizon_loop(tasks_path, agents, pipeline, base_branch):
 HORIZON_LOCK = threading.Lock() # one loop at a time; they'd share _pending, .workspace and git
 
 
-def assert_horizon_valid(tasks_path):
+def assert_horizon_valid():
     if HORIZON_LOCK.locked():
         raise RuntimeError("horizon already running")
-    assert os.path.isfile(tasks_path), f"tasks file not found: {tasks_path}"
-    _, tasks = split_tasks(read_text(tasks_path))
-    assert tasks, f"no `##` tasks in {tasks_path}"
-    if os.path.exists(".gitignore"):
-        ignored = [l.strip().strip("/") for l in read_text(".gitignore").splitlines()]
-        assert HISTORY_DIR in ignored, f"{HISTORY_DIR} must be in .gitignore"
+    assert beads.ready(), "no ready beads"
+    ignored = [l.strip().strip("/") for l in read_text(".gitignore").splitlines()]
+    assert HISTORY_DIR in ignored, f"{HISTORY_DIR} must be in .gitignore"
 
 
 def default_agents(app, preset=OPUS):
@@ -530,12 +486,11 @@ def default_agents(app, preset=OPUS):
     }
 
 
-def run_horizon(app, tasks_path, agents, pipeline=default_pipeline, base_branch="master"):
-    """Run the task loop in a background thread. agents: dict of name -> Context; pipeline(repo, agents, t, preamble, base_branch) does each task. Replaces same-named TUI contexts."""
-    assert_horizon_valid(tasks_path)
+def run_horizon(app, agents, pipeline=default_pipeline, base_branch="master"):
+    """Pop ready beads one by one in a background thread. agents: dict of name -> Context; pipeline(repo, agents, t, base_branch) does each bead. Replaces same-named TUI contexts."""
+    assert_horizon_valid()
     for ctx in agents.values():
         assert ctx.yolo, f"{ctx.name} must be yolo=True; nobody is around to approve tools"
-    tasks_path = os.path.abspath(tasks_path)
     tui = app.tui
     for ctx in agents.values():
         old = tui.get_context(ctx.name)
@@ -544,7 +499,7 @@ def run_horizon(app, tasks_path, agents, pipeline=default_pipeline, base_branch=
 
     def loop():
         try:
-            horizon_loop(tasks_path, agents, pipeline, base_branch)
+            horizon_loop(agents, pipeline, base_branch)
         except Exception as e:
             app.debug_print(f"horizon stopped: {e}")
         finally:

@@ -59,7 +59,7 @@ def _dir():
 
 def _load(path):
     lines = path.read_text(encoding="utf-8").splitlines()
-    b = {"id": path.stem, "title": lines[0].lstrip("# ").strip() if lines else "", "status": "open", "priority": "2", "deps": "", "created": ""}
+    b = {"id": path.stem, "path": path, "title": lines[0].lstrip("# ").strip() if lines else "", "status": "open", "priority": "2", "deps": "", "created": ""}
     for line in lines[1:]:
         if ":" not in line: break
         k, v = line.split(":", 1)
@@ -90,8 +90,17 @@ def _problems(beads):
     return out
 
 
-def _list(beads, keep):
-    shown = sorted((b for b in beads.values() if keep(b)), key=lambda b: (b["priority"], b["created"]))
+def _rank(b):
+    return (b["priority"], b["created"])
+
+
+def ready():
+    """Unblocked, non-parked issues, highest priority first."""
+    beads = _all()
+    return sorted((b for b in beads.values() if b["status"] != "parked" and not _blockers(b, beads)), key=_rank)
+
+
+def _list(beads, shown):
     lines = []
     for b in shown:
         s = f"{b['id']} [P{b['priority']} {b['status']}] {b['title']}"
@@ -130,9 +139,9 @@ def run(args):
     beads = _all()
     cmd = args[0] if args else ""
     if cmd == "ready":
-        return _list(beads, lambda b: b["status"] != "parked" and not _blockers(b, beads))
+        return _list(beads, ready())
     if cmd == "list":
-        return _list(beads, lambda b: True)
+        return _list(beads, sorted(beads.values(), key=_rank))
     if cmd == "new" and len(args) == 3:
         return _new(beads, args[1], args[2])
     if cmd == "sub" and len(args) == 3:
