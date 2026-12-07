@@ -7,6 +7,7 @@ import json
 import math
 import textwrap
 import time
+import uuid
 import ex6
 
 
@@ -46,6 +47,21 @@ def stop(tui, name: Optional[str]):
     ctx = tui.get_context(name) if name else tui.current
     if ctx and ctx.is_running(): ctx.stop_early = True
 
+
+
+BTW_PROMPT = "<query>You have been forked, user is asking a question. Answer the question now and then stop.</query>\n{query}"
+
+
+@ex6.command
+def btw(tui, query: str):
+    'Ask a side question in an ephemeral fork of the current agent.'
+    ctx = tui.current
+    if not ctx or not query: return
+    sub = ctx.fork(f"{ctx.name}.btw{uuid.uuid4().hex[:3]}")
+    sub.ephemeral = True
+    sub.invoke(BTW_PROMPT.format(query=query))
+    tui.add_context(sub)
+    tui.current = sub
 
 
 @ex6.command

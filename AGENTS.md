@@ -29,7 +29,7 @@ Plugins give absolute control over everything, from orchestration to tools.
 
 <architecture>
 - `ex6.py`: project file. EVERYTHING is laid out in this file.
-- Debugging: use `app.debug_print(...)`, never stdout. Logs: `ex6.get_folder("logs")/<project>-<path-hash>/debug.log`; `app.debug_path` or `/dbg` gives the exact path.
+- Debugging: use `app.debug_print(...)`, never stdout. Logs: `ex6.get_folder("logs")/<project>-<path-hash>/debug.log`; `app.debug_path` or `/dbg` gives the exact path. Freezes (boot or a frame >5s) dump all thread stacks to `hang.log` beside it.
 
 # ex6.py Classes:
 Core:

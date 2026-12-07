@@ -45,6 +45,7 @@ import time
 import glob
 import difflib
 import atexit
+import faulthandler
 import shutil
 import tempfile
 from contextlib import closing
@@ -52,6 +53,9 @@ from contextlib import closing
 
 # 6 lines per scroll
 ARROW_SCROLL_SPEED: int = 6
+
+# Boot or a frame stalling this long dumps all thread stacks to hang.log (next to debug.log).
+HANG_DUMP_SECONDS: float = 5
 
 
 
@@ -565,6 +569,9 @@ class App:
 
 def run_tui():
     app = App()
+    # Hang watchdog: if boot or one frame stalls, dump every thread's stack (re-armed each frame).
+    app.hang_log = open(app.debug_path.with_name("hang.log"), "a")
+    faulthandler.dump_traceback_later(HANG_DUMP_SECONDS, file=app.hang_log)
     tui = TUI(app)
     app.tui = tui
     real_stdout, real_stderr = sys.stdout, sys.stderr
@@ -589,6 +596,7 @@ def run_tui():
     finally:
         sys.stdout, sys.stderr = real_stdout, real_stderr
         threading.excepthook = old_thread_hook
+        faulthandler.cancel_dump_traceback_later()
         app.tui = None
 
 
@@ -3023,6 +3031,7 @@ def _draw_chrome(tui, buf, inpt, transcript_r, transcript_inpt, blanks, list_r, 
 def _tui_loop(tui: TUI):
     term = tui.term
     sys.stdout, sys.stderr = tui.stdout_sink, tui.stdout_sink
+    faulthandler.dump_traceback_later(HANG_DUMP_SECONDS, file=tui.app.hang_log)
     if tui.app.fatal_error:
         raise RuntimeError(f"FATAL: {tui.app.fatal_error}")
     _poll_keys(tui)
