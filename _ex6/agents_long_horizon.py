@@ -398,23 +398,10 @@ def finalize_task(repo, branch, bead, t, agents, base_branch):
 def default_pipeline(repo, agents, t, base_branch):
     """Per-task work. May edit/stage/commit on the task branch; see check_git_state."""
     main = agents["main"]
-    review_agent = agents["review"]
-    doc = agents["doc"]
-
     summary = run(main, t)
-    feedback = review(repo, review_agent, t, summary, base_branch)
+    feedback = review(repo, agents["review"], t, summary, base_branch)
     if feedback:
         fix_review(main, feedback)
-    update_docs(repo, doc, t, base_branch)
-
-
-def barebones_pipeline(repo, agents, t, base_branch):
-    """Same as default, but no review."""
-    main = agents["main"]
-    doc = agents["doc"]
-
-    run(main, t)
-    update_docs(repo, doc, t, base_branch)
 
 #
 #
@@ -469,21 +456,13 @@ def assert_horizon_valid():
 
 
 def default_agents(app, preset=OPUS):
-    """{main, review, doc} for default_pipeline. Custom review agents must keep `review_diff`; review() reads its result."""
+    """{main, review} for default_pipeline. Custom review agents must keep `review_diff`; review() reads its result."""
     main = Context(app, **{**preset, "name": "main_agent"}, yolo=True, messages=[
         TASK_SYSTEM_PROMPT.with_tools(HORIZON_MAIN_TOOLS), MAIN_PROMPT, ENV_PROMPT, AGENTS_MD])
     main.after_tool_calls(context_usage_reminder())
     review = Context(app, **{**preset, "name": "review_agent"}, yolo=True, messages=[
         REVIEW_PROMPT.with_tools(READ + SHELL + [review_diff]), ENV_PROMPT, AGENTS_MD])
-    doc = Context(app, **{**preset, "name": "doc_agent"}, yolo=True, messages=[
-        DOC_PROMPT.with_tools(READ + SHELL + WRITE), ENV_PROMPT
-    ])
-    return {
-        # return new dict so caller can mutate.
-        "main": main,
-        "review": review,
-        "doc": doc
-    }
+    return {"main": main, "review": review}
 
 
 def run_horizon(app, agents, pipeline=default_pipeline, base_branch="master"):
@@ -508,6 +487,12 @@ def run_horizon(app, agents, pipeline=default_pipeline, base_branch="master"):
     app.long_horizon = True # never reset: once a horizon run starts, assume nobody is watching
     HORIZON_LOCK.acquire() # commands run on the TUI thread, so nothing can race the locked() check above
     threading.Thread(target=loop, daemon=True).start()
+
+
+@ex6.command
+def horizon(tui):
+    """Run overnight loop, popping ready beads one by one (main + review agents)."""
+    run_horizon(tui.app, default_agents(tui.app))
 
 
 

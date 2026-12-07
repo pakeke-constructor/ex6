@@ -7,12 +7,6 @@ from _ex6.tools import ENV_PROMPT, AGENTS_MD
 
 
 @ex6.command
-def horizon(tui):
-    'Run overnight loop, popping ready beads one by one.'
-    h.run_horizon(tui.app, h.default_agents(tui.app))
-
-
-@ex6.command
 def horizon_custom(tui):
     'Horizon loop with a customized main agent.'
     main = Context(tui.app, **{**SOL, "name": "main_agent"}, yolo=True, messages=[
