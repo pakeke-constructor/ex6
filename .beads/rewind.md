@@ -1,5 +1,5 @@
 # agent-controlled context rewind (checkpoint / rewind)
-status: open
+status: parked
 priority: 2
 created: 2026-11-04 21:59
 
