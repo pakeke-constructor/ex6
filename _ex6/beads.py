@@ -53,8 +53,8 @@ Guidelines for executing an issue:
 </beads>"""
 
 
-def _dir():
-    return Path.cwd() / ".beads"
+def _dir(root=None):
+    return Path(root or Path.cwd()) / ".beads"
 
 
 def _load(path):
@@ -68,8 +68,8 @@ def _load(path):
     return b
 
 
-def _all():
-    d = _dir()
+def _all(root=None):
+    d = _dir(root)
     if not d.is_dir(): return {}
     return {p.stem: _load(p) for p in sorted(d.glob("*.md"))}
 
@@ -94,9 +94,9 @@ def _rank(b):
     return (b["priority"], b["created"])
 
 
-def ready():
-    """Unblocked, non-parked issues, highest priority first."""
-    beads = _all()
+def ready(root=None):
+    """Unblocked, non-parked issues, highest priority first. root: repo dir (default cwd)."""
+    beads = _all(root)
     return sorted((b for b in beads.values() if b["status"] != "parked" and not _blockers(b, beads)), key=_rank)
 
 

@@ -11,16 +11,16 @@ from _ex6.skills import load_skill, refresh_skill_doc
 from _ex6.agents import OPUS, READ, WRITE, SHELL, SUBAGENTS
 from _ex6.reminders import context_usage_reminder
 from _ex6.commands import format_context
-from _ex6 import beads
+from _ex6 import beads, worktrees
 import ex6
 from ex6 import Context, Message
+from typing import Optional
 import time
 import os
 import functools
 import shutil
 import threading
 import traceback
-import subprocess
 import re
 import git
 import pyperclip
@@ -178,12 +178,19 @@ def _handoff(ctx: Context, txt: str, ready: bool = False) -> str:
 HORIZON_MAIN_TOOLS = READ + WRITE + SHELL + SUBAGENTS + [_handoff, load_skill]
 
 
+STAGING = "horizon_staging" # default base branch; owned by the horizon loop, reviewed as one diff against master
+
+
+GUARD = None # set by horizon_loop while a task runs; run() polls it so external git changes stop the loop instantly
+
+
 def run(ctx, prompt):
     """Invoke ctx and block until it finishes. Returns final assistant text."""
     ctx.invoke(prompt)
     idle = 0
     while True:
         time.sleep(0.5)
+        if GUARD: GUARD()
         if ctx.is_running():
             idle = 0
             continue
@@ -201,6 +208,27 @@ def read_text(path):
         return f.read()
 
 
+def main_branch(repo):
+    return "master" if "master" in [h.name for h in repo.heads] else "main"
+
+
+def setup_worktree(base_branch):
+    """Worktree with base_branch checked out (branch created off master/main if missing). Merges master/main in, so new beads show up."""
+    main_repo = git.Repo()
+    main = main_branch(main_repo)
+    if base_branch not in [h.name for h in main_repo.heads]:
+        main_repo.git.branch(base_branch, main)
+    repo = git.Repo(worktrees.add(base_branch.replace("/", "-"), base_branch))
+    if repo.is_dirty(untracked_files=True):
+        raise RuntimeError(f"{repo.working_tree_dir} is dirty")
+    repo.git.checkout(base_branch)
+    try:
+        repo.git.merge(main, "--no-edit")
+    except git.GitCommandError:
+        repo.git.merge("--abort")
+        raise
+    return repo
+
 
 def make_new_git_branch(repo, base_branch):
     if repo.is_dirty(untracked_files=True):
@@ -208,7 +236,7 @@ def make_new_git_branch(repo, base_branch):
     branch = f"horizon/{time.strftime('%Y%m%d_%H%M%S')}"
     repo.git.checkout(base_branch)
     repo.git.checkout("-b", branch)
-    return branch, repo.head.commit.hexsha
+    return branch
 
 
 def check_git_state(repo, branch, base_sha, base_branch):
@@ -237,13 +265,14 @@ def fix_review(main_agent, feedback):
     run(main_agent, f"Reviewer feedback:\n<feedback>{feedback}</feedback>\nAddress this feedback only, then stop.")
 
 
-def archive(t, tag):
-    """Move this task's context dumps + .workspace into a new history folder. Leaves no _pending behind."""
+def archive(t, tag, root):
+    """Move this task's context dumps + the worktree's .workspace into a new history folder. Leaves no _pending behind."""
     audit = os.path.join(HISTORY_DIR, f"{time.strftime('%Y%m%d_%H%M%S')}_{tag}")
     os.makedirs(PENDING_DIR, exist_ok=True)
     os.rename(PENDING_DIR, audit)
-    if os.path.exists(".workspace"):
-        shutil.move(".workspace", os.path.join(audit, ".workspace"))
+    workspace = os.path.join(root, ".workspace")
+    if os.path.exists(workspace):
+        shutil.move(workspace, os.path.join(audit, ".workspace"))
     with open(os.path.join(audit, "task.md"), "w", encoding="utf-8") as f:
         f.write(t)
     return audit
@@ -271,7 +300,7 @@ def finalize_task(repo, branch, bead, t, agents, base_branch):
     repo.git.checkout(base_branch)
     repo.git.merge(branch, "--no-ff", m=f"horizon merge: {title}")
 
-    audit = archive(t, repo.head.commit.hexsha[:7])
+    audit = archive(t, repo.head.commit.hexsha[:7], repo.working_tree_dir)
     with open(os.path.join(audit, "changes.diff"), "w", encoding="utf-8") as f:
         f.write(diff)
 
@@ -325,39 +354,44 @@ def default_pipeline(repo, agents, t, base_branch):
 #
 #
 
-def horizon_loop(agents, pipeline, base_branch):
-    repo = git.Repo()
+def horizon_loop(agents, pipeline, repo, base_branch):
+    global GUARD
+    root = repo.working_tree_dir
+    base_sha = repo.commit(base_branch).hexsha # only our own merges may move it
     failures = 0
     shutil.rmtree(PENDING_DIR, ignore_errors=True) # stale dumps from an aborted run / stray handoffs; archive() empties it after every task
     while failures < 3:
-        ready = beads.ready()
+        if repo.commit(base_branch).hexsha != base_sha:
+            raise RuntimeError(f"{base_branch} moved outside the horizon loop")
+        ready = beads.ready(root)
         if not ready: return
         bead = ready[0]
         t = read_text(bead["path"])
 
-        branch, base_sha = make_new_git_branch(repo, base_branch)
+        branch = make_new_git_branch(repo, base_branch)
+        GUARD = functools.partial(check_git_state, repo, branch, base_sha, base_branch)
         try:
             pipeline(repo, agents, t, base_branch)
-            check_git_state(repo, branch, base_sha, base_branch)
+            GUARD()
         except Exception:
-            check_git_state(repo, branch, base_sha, base_branch) # refs moved: fatal, don't commit the failure anywhere
+            GUARD() # refs moved: fatal, don't commit the failure anywhere
             fail_task(repo, bead["title"], agents.values(), traceback.format_exc())
             failures += 1
             continue
+        GUARD = None
         finalize_task(repo, branch, bead, t, agents.values(), base_branch) # errors after merge are fatal, never retried
+        base_sha = repo.commit(base_branch).hexsha
         failures = 0
-    archive(t, "failed")
+    archive(t, "failed", root)
     raise RuntimeError("3 failures in a row; stopping")
 
 
 HORIZON_LOCK = threading.Lock() # one loop at a time; they'd share _pending, .workspace and git
 
 
-def assert_horizon_valid():
-    if HORIZON_LOCK.locked():
-        raise RuntimeError("horizon already running")
-    assert beads.ready(), "no ready beads"
-    ignored = [l.strip().strip("/") for l in read_text(".gitignore").splitlines()]
+def assert_horizon_valid(root):
+    assert beads.ready(root), "no ready beads"
+    ignored = [l.strip().strip("/") for l in read_text(os.path.join(root, ".gitignore")).splitlines()]
     assert HISTORY_DIR in ignored, f"{HISTORY_DIR} must be in .gitignore"
 
 
@@ -371,23 +405,34 @@ def default_agents(app, preset=OPUS):
     return {"main": main, "review": review}
 
 
-def run_horizon(app, agents, pipeline=default_pipeline, base_branch="master"):
-    """Pop ready beads one by one in a background thread. agents: dict of name -> Context; pipeline(repo, agents, t, base_branch) does each bead. Replaces same-named TUI contexts."""
-    assert_horizon_valid()
-    for ctx in agents.values():
-        assert ctx.yolo, f"{ctx.name} must be yolo=True; nobody is around to approve tools"
+def run_horizon(app, agents, pipeline=default_pipeline, base_branch=STAGING):
+    """Pop ready beads one by one in a background thread, inside a worktree on base_branch (see setup_worktree).
+    agents: dict of name -> Context; pipeline(repo, agents, t, base_branch) does each bead. Replaces same-named TUI contexts."""
+    if HORIZON_LOCK.locked():
+        raise RuntimeError("horizon already running")
+    repo = setup_worktree(base_branch)
+    root = repo.working_tree_dir
+    assert_horizon_valid(root)
     tui = app.tui
     for ctx in agents.values():
+        assert ctx.yolo, f"{ctx.name} must be yolo=True; nobody is around to approve tools"
+        ctx.cwd = root
+        ctx.purge_cache() # ENV_PROMPT / AGENTS_MD re-snapshot from the worktree
         old = tui.get_context(ctx.name)
         if old: tui.remove_context(old)
         tui.add_context(ctx)
 
     def loop():
+        global GUARD
         try:
-            horizon_loop(agents, pipeline, base_branch)
+            horizon_loop(agents, pipeline, repo, base_branch)
         except Exception as e:
+            for ctx in agents.values():
+                ctx.stop_early = True
             app.debug_print(f"horizon stopped: {e}")
+            tui.echo(f"horizon stopped: {e}", error=True)
         finally:
+            GUARD = None
             HORIZON_LOCK.release()
 
     app.long_horizon = True # never reset: once a horizon run starts, assume nobody is watching
@@ -395,50 +440,30 @@ def run_horizon(app, agents, pipeline=default_pipeline, base_branch="master"):
     threading.Thread(target=loop, daemon=True).start()
 
 
-def _git(*args) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8").stdout.strip()
-
+@ex6.command
+def horizon(tui, branch: Optional[str]):
+    """Run overnight loop on a worktree of <branch> (default horizon_staging), popping ready beads one by one (main + review agents)."""
+    try:
+        run_horizon(tui.app, default_agents(tui.app), base_branch=branch or STAGING)
+    except Exception as e:
+        tui.echo(f"horizon failed: {e}", error=True)
 
 
 @ex6.command
-def horizon(tui):
-    """Run overnight loop, popping ready beads one by one (main + review agents)."""
-    run_horizon(tui.app, default_agents(tui.app))
-
-
-@ex6.command
-def report(tui):
-    """Horizon report: GitHub compare-link for the most recent run of horizon commits on master (copied to clipboard)"""
-    remote = _git("remote", "get-url", "origin")
-    repo = re.sub(r"^(git@github\.com:|https://github\.com/)|\.git$", "", remote)
-    commits = [ln.split(" ", 1) for ln in _git("log", "master", "--format=%H %s").splitlines()]
-    i = 0
-    while i < len(commits) and not commits[i][1].startswith("horizon"):
-        i += 1 # skip non-horizon commits made after the horizon run
-    j = i
-    while j < len(commits) and commits[j][1].startswith("horizon"):
-        j += 1
-
-    if i == len(commits):
-        lines = ["No horizon commits found on master."]
-    else:
-        link = f"https://github.com/{repo}/compare/{commits[j][0][:10]}...{commits[i][0][:10]}"
+def report(tui, branch: Optional[str]):
+    """Horizon report: tasks on <branch> (default horizon_staging) not on master/main; pushes it, copies a GitHub compare link."""
+    branch = branch or STAGING
+    repo = git.Repo()
+    main = main_branch(repo)
+    slug = re.sub(r"^(git@github\.com:|https://github\.com/)|\.git$", "", repo.remotes.origin.url)
+    tasks = [s for s in repo.git.log(f"{main}..{branch}", "--format=%s").splitlines() if s.startswith("horizon:")]
+    lines = [f"{len(tasks)} horizon tasks on {branch}:"]
+    lines += [" " + s.removeprefix("horizon:").strip() for s in reversed(tasks)]
+    try:
+        repo.git.push("origin", branch)
+        link = f"https://github.com/{slug}/compare/{main}...{branch}"
         pyperclip.copy(link)
-        tasks = [s for _, s in commits[i:j] if s.startswith("horizon:")]
-        lines = [f"{len(tasks)} horizon tasks ({j - i} commits):"]
-        lines += [" " + s.removeprefix("horizon:").strip() for s in reversed(tasks)]
         lines += ["", link, "(copied to clipboard. ESC to close)"]
-
-    def draw(buf, inpt, r):
-        x, y, w, h = r
-        th = tui.app.theme
-        panel = ex6.Region(x, y, w, min(len(lines) + 2, h))
-        px, py, pw, ph = panel
-        buf.fill(panel, ' ')
-        buf.rect_line(panel, txt_color=th.accent)
-        for k, line in enumerate(lines[:ph - 2]):
-            buf.puts(px + 2, py + 1 + k, line[:pw - 4], txt_color=th.text)
-
-    tui.ui_panel_stack.append(draw)
-
-
+    except git.GitCommandError as e:
+        lines += ["", f"push failed: {e}"]
+    ex6.text_panel(tui, lines)

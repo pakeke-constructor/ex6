@@ -37,21 +37,30 @@ Commit as you go. When the task is done:
 </worktree>"""
 
 
+def add(name, base, branch=None):
+    """Worktree at `.ex6.worktrees/<name>`, created if missing: new `branch` off base, or base itself checked out."""
+    root = _root()
+    path = root / ".ex6.worktrees" / name
+    if path.is_dir():
+        return path
+    args = ["-b", branch] if branch else []
+    Repo(root).git.worktree("add", *args, str(path), base)
+    for f in WORKTREE_COPY:
+        if (root / f).is_file():
+            shutil.copy2(root / f, path / f)
+    return path
+
+
 def attach(ctx: ex6.Context, base=None) -> str:
     """Give ctx a new worktree + branch. Call before invoking (or on an idle ctx)."""
     root = _root()
-    repo = Repo(root)
-    base = base or repo.git.branch("--show-current").strip()
+    base = base or Repo(root).git.branch("--show-current").strip()
     if not base:
         raise RuntimeError("main checkout has no current branch; pass base=")
     slug = re.sub(r"[^\w-]+", "-", ctx.name).strip("-").lower() or "agent"
     name = f"{slug}-{secrets.token_hex(2)}"
     branch = f"ex6/{name}"
-    path = root / ".ex6.worktrees" / name
-    repo.git.worktree("add", "-b", branch, str(path), base)
-    for f in WORKTREE_COPY:
-        if (root / f).is_file():
-            shutil.copy2(root / f, path / f)
+    path = add(name, base, branch)
     (path.parent / f"{name}.used").write_text(base, encoding="utf-8")
 
     ctx.cwd = str(path)
