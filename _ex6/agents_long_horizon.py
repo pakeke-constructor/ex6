@@ -446,7 +446,7 @@ def horizon(tui, branch: Optional[str]):
     try:
         run_horizon(tui.app, default_agents(tui.app), base_branch=branch or STAGING)
     except Exception as e:
-        tui.echo(f"horizon failed: {e}", error=True)
+        ex6.text_panel(tui, ["/horizon refused (ESC to close):", "", *str(e).splitlines()])
 
 
 @ex6.command
