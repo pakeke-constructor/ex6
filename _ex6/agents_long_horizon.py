@@ -208,6 +208,15 @@ def read_text(path):
         return f.read()
 
 
+def task_text(path):
+    """Bead file minus its status/priority/deps/created header (useless to the agent)."""
+    lines = read_text(path).splitlines()
+    i = 1
+    while i < len(lines) and ":" in lines[i]:
+        i += 1
+    return "\n".join(lines[:1] + lines[i:]).strip()
+
+
 def main_branch(repo):
     return "master" if "master" in [h.name for h in repo.heads] else "main"
 
@@ -366,7 +375,7 @@ def horizon_loop(agents, pipeline, repo, base_branch):
         ready = beads.ready(root)
         if not ready: return
         bead = ready[0]
-        t = read_text(bead["path"])
+        t = task_text(bead["path"])
 
         branch = make_new_git_branch(repo, base_branch)
         GUARD = functools.partial(check_git_state, repo, branch, base_sha, base_branch)
