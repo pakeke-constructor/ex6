@@ -375,7 +375,7 @@ def horizon_loop(agents, pipeline, repo, base_branch):
         ready = beads.ready(root)
         if not ready: return
         bead = ready[0]
-        t = task_text(bead["path"])
+        t = f"Complete the following task-bead: ({bead['id']})\n\n{task_text(bead['path'])}"
 
         branch = make_new_git_branch(repo, base_branch)
         GUARD = functools.partial(check_git_state, repo, branch, base_sha, base_branch)
@@ -419,14 +419,9 @@ def run_horizon(app, agents, pipeline=default_pipeline, base_branch=STAGING):
     agents: dict of name -> Context; pipeline(repo, agents, t, base_branch) does each bead. Replaces same-named TUI contexts."""
     if HORIZON_LOCK.locked():
         raise RuntimeError("horizon already running")
-    repo = setup_worktree(base_branch)
-    root = repo.working_tree_dir
-    assert_horizon_valid(root)
     tui = app.tui
     for ctx in agents.values():
         assert ctx.yolo, f"{ctx.name} must be yolo=True; nobody is around to approve tools"
-        ctx.cwd = root
-        ctx.purge_cache() # ENV_PROMPT / AGENTS_MD re-snapshot from the worktree
         old = tui.get_context(ctx.name)
         if old: tui.remove_context(old)
         tui.add_context(ctx)
@@ -434,6 +429,15 @@ def run_horizon(app, agents, pipeline=default_pipeline, base_branch=STAGING):
     def loop():
         global GUARD
         try:
+            # git work runs here, not on the TUI thread, so /horizon doesn't freeze the TUI
+            repo = setup_worktree(base_branch)
+            root = repo.working_tree_dir
+            assert_horizon_valid(root)
+            for ctx in agents.values():
+                ctx.cwd = root
+                ctx.purge_cache() # ENV_PROMPT / AGENTS_MD re-snapshot from the worktree
+                ctx.token_count() # warms the snapshot + token cache here, so the TUI doesn't tokenize them on its thread
+            app.long_horizon = True # never reset: once a horizon run starts, assume nobody is watching
             horizon_loop(agents, pipeline, repo, base_branch)
         except Exception as e:
             for ctx in agents.values():
@@ -444,7 +448,6 @@ def run_horizon(app, agents, pipeline=default_pipeline, base_branch=STAGING):
             GUARD = None
             HORIZON_LOCK.release()
 
-    app.long_horizon = True # never reset: once a horizon run starts, assume nobody is watching
     HORIZON_LOCK.acquire() # commands run on the TUI thread, so nothing can race the locked() check above
     threading.Thread(target=loop, daemon=True).start()
 
