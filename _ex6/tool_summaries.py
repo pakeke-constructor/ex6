@@ -1,5 +1,5 @@
-# Shell tool rows show a cheap-model summary instead of the raw command: `bash [!] running tests`.
-# [!] = changes things / runs programs, [?] = read-only. Stored in ctx.data["tool_summaries:<call id>"] (survives fork/save).
+# Shell tool rows show a cheap-model summary instead of the raw command: `bash running tests`.
+# Orange (warning) = changes things / runs programs, gray (muted) = read-only. Stored in ctx.data["tool_summaries:<call id>"] (survives fork/save).
 # Summaries start while the call runs (or right after its batch); old history is never summarized.
 
 import threading
@@ -104,7 +104,7 @@ def render_tool_call(ctx, call, result):
     s = ctx.data.get(_key(call))
     if not s:
         return None
-    spans = [(call["name"] + " ", "accent"), (f"[{s[0]}] ", "warning" if s[0] == "!" else "muted"), (s[2:], "text_alt")]
+    spans = [(call["name"] + " ", "accent"), (s[2:], "warning" if s[0] == "!" else "muted")]
     if result is None:
         elapsed = time.monotonic() - _t0[call["id"]]
         if elapsed > 10:
