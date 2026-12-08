@@ -78,8 +78,10 @@ def _declaration(kind):
     return mark
 
 
-CONTEXT_HOOK_KINDS = ("after_tool_calls", "after_llm_turn", "output_renderer", "context_removed")
+CONTEXT_HOOK_KINDS = ("pre_tool_call", "post_tool_call", "after_tool_calls", "after_llm_turn", "output_renderer", "context_removed")
 
+pre_tool_call = _declaration("pre_tool_call")  # fn(call, ctx), on the tool thread before it runs
+post_tool_call = _declaration("post_tool_call")  # fn(call, result, ctx), on the tool thread
 after_tool_calls = _declaration("after_tool_calls")
 context_removed = _declaration("context_removed")
 after_llm_turn = _declaration("after_llm_turn")
@@ -469,6 +471,12 @@ class App:
 
     def output_renderer(self, fn):
         return self.add_context_hook("output_renderer", fn)
+
+    def pre_tool_call(self, fn):
+        return self.add_context_hook("pre_tool_call", fn)
+
+    def post_tool_call(self, fn):
+        return self.add_context_hook("post_tool_call", fn)
 
     def after_tool_calls(self, fn):
         return self.add_context_hook("after_tool_calls", fn)
@@ -999,6 +1007,8 @@ def call_tools(ctx: Context, llm_result: LLMResult) -> bool:
     def run_tool(record, fn, deferrable=True):
         tc = record.call
         try:
+            if deferrable:
+                ctx.app.run_context_hooks("pre_tool_call", ctx, tc)
             args = tc["args"]
             if 'tool_call_id' in inspect.signature(fn).parameters:
                 args = {**args, 'tool_call_id': tc["id"]}
@@ -1019,6 +1029,7 @@ def call_tools(ctx: Context, llm_result: LLMResult) -> bool:
             ctx.app.debug_print(f"tool {tc['name']} failed: {e}")
             value = ToolResult(f"ERROR: {e}")
         record.result = value
+        ctx.app.run_context_hooks("post_tool_call", ctx, tc, value)
 
     ctx.pending_tools = pending
     try:
@@ -1137,6 +1148,12 @@ class Context:
 
     def output_renderer(self, fn):
         return self.add_context_hook("output_renderer", fn)
+
+    def pre_tool_call(self, fn):
+        return self.add_context_hook("pre_tool_call", fn)
+
+    def post_tool_call(self, fn):
+        return self.add_context_hook("post_tool_call", fn)
 
     def after_tool_calls(self, fn):
         return self.add_context_hook("after_tool_calls", fn)

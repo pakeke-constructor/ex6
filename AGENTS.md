@@ -92,6 +92,7 @@ Plugin decorators:
 - `@ex6.handler(order=0)`: add a handler to a handleable chain (invoke_llm, approve_tool, supports_audio, max_image_bytes, render_footer, render_tool_call): first truthy result wins, else default. Ctx wrappers: `ctx.get_invoker()`, `ctx.supports_audio()`, `ctx.get_max_image_bytes()`. `transform_user_prompt` is a pipeline instead: each handler transforms the text in turn. It runs on input box Enter; a changed prompt is shown first, next Enter sends (`ctx.invoke(text)` sends raw). `transform_queued_prompt` (pipeline) rewrites a prompt sent mid-run, once the run it interrupted has stopped.
 - `@ex6.output_renderer`: `fn(lines, msg, ctx)` mutates rendered lines in place.
 - `@ex6.after_tool_calls` / `@ex6.after_llm_turn` / `@ex6.context_removed`: context lifecycle hooks.
+- `@ex6.pre_tool_call` `fn(call, ctx)` / `@ex6.post_tool_call` `fn(call, result, ctx)`: per tool call, on the tool's thread (parallel; keep state per call id). Pre runs before approval. Unknown/native tools fire neither.
 </architecture>
 
 <plugin-ideology>
