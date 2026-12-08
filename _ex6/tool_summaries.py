@@ -1,9 +1,14 @@
 # Shell tool rows show a cheap-model summary instead of the raw command: `bash running tests`.
-# Orange (warning) = changes things / runs programs, gray (muted) = read-only. Stored in ctx.data["tool_summaries:<call id>"] (survives fork/save).
+# Orange (warning) = changes things / runs programs, gray (muted) = read-only. Kept in module dicts by call id (forks share ids; lost on restart).
 # Summaries start while the call runs (or right after its batch); old history is never summarized.
+# `+N -M`: files named in the command (or matched by its globs) are snapshotted at approval and diffed after the batch.
 
+import glob
+import os
+import re
 import threading
 import time
+from collections import Counter
 import ex6
 from _ex6.models import M
 
@@ -53,10 +58,64 @@ sed -i 's/buf\\.add(/buf.push(/g' src/render/*.py
 
 _started = set()
 _t0 = {}
+_summaries = {}  # call id -> "! running tests"
+_snapshots = {}  # (id(ctx), command) -> {path: bytes}, taken at approval
+_diffs = {}  # call id -> (plus, minus)
+MAX_SNAPSHOT_FILES = 200
+MAX_SNAPSHOT_BYTES = 1_000_000
 
 
-def _key(call):
-    return "tool_summaries:" + call["id"]
+def _read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+@ex6.handler(order=-100)
+def approve_tool(ctx, tool, args):
+    """Abstains; only snapshots files named in shell commands, so the row can show `+N -M` afterwards."""
+    if tool not in SHELL_TOOLS:
+        return None
+    cwd = ctx.cwd or os.getcwd()
+    paths = set()
+    for token in re.findall(r"[^\s\"'`|;&<>()]+", args["command"]):
+        full = os.path.join(cwd, token)
+        paths.update(glob.glob(full) if "*" in token else [full])
+    snap = {}
+    for p in sorted(paths)[:MAX_SNAPSHOT_FILES]:
+        if os.path.isfile(p) and os.path.getsize(p) <= MAX_SNAPSHOT_BYTES:
+            snap[p] = _read(p) or b""
+    _snapshots[(id(ctx), args["command"])] = snap
+    return None
+
+
+def _count(old, new):
+    """Multiset line counts: linear and exact for repeated lines; moved lines don't count."""
+    a, b = Counter(old.splitlines()), Counter((new or b"").splitlines())
+    return sum((b - a).values()), sum((a - b).values())
+
+
+@ex6.after_tool_calls
+def diff_last_batch(ctx):
+    for msg in reversed(ctx.get_messages()):
+        if msg.role == "assistant" and msg.tool_calls:
+            for tc in msg.tool_calls:
+                args = tc["args"]
+                if tc["name"] not in SHELL_TOOLS or not isinstance(args, dict):
+                    continue
+                snap = _snapshots.pop((id(ctx), args.get("command")), None)
+                if not snap:
+                    continue
+                plus = minus = 0
+                for p, old in snap.items():
+                    new = _read(p)
+                    if new != old:
+                        a, b = _count(old, new)
+                        plus, minus = plus + a, minus + b
+                _diffs[tc["id"]] = (plus, minus)
+            return
 
 
 def _summarize(ctx, call, command):
@@ -72,14 +131,14 @@ def _summarize(ctx, call, command):
         return
     text = text.strip().strip("`").strip()
     if text[:1] in ("!", "?"):
-        ctx.data[_key(call)] = text[0] + " " + text[1:].strip()[:60]
+        _summaries[call["id"]] = text[0] + " " + text[1:].strip()[:60]
 
 
 def _start(ctx, call):
     args = call["args"]
     if call["name"] not in SHELL_TOOLS or not isinstance(args, dict) or not args.get("command"):
         return
-    if call["id"] in _started or _key(call) in ctx.data:
+    if call["id"] in _started:
         return
     _started.add(call["id"])
     threading.Thread(target=_summarize, args=(ctx, call, args["command"]), daemon=True).start()
@@ -101,10 +160,15 @@ def render_tool_call(ctx, call, result):
     if result is None:
         _start(ctx, call)
         _t0.setdefault(call["id"], time.monotonic())  # timed from first render, not the real start
-    s = ctx.data.get(_key(call))
+    s = _summaries.get(call["id"])
     if not s:
         return None
     spans = [(call["name"] + " ", "accent"), (s[2:], "warning" if s[0] == "!" else "muted")]
+    plus, minus = _diffs.get(call["id"], (0, 0))
+    if plus:
+        spans.append((f" +{plus}", "success"))
+    if minus:
+        spans.append((f" -{minus}", "error"))
     if result is None:
         elapsed = time.monotonic() - _t0[call["id"]]
         if elapsed > 10:
