@@ -30,7 +30,12 @@ Plugins give absolute control over everything, from orchestration to tools.
 <architecture>
 - `ex6.py`: project file. EVERYTHING is laid out in this file.
 - Debugging: use `app.debug_print(...)`, never stdout. Logs: `ex6.get_folder("logs")/<project>-<path-hash>/debug.log`; `app.debug_path` or `/dbg` gives the exact path. Freezes (boot or a frame >5s) dump all thread stacks to `hang.log` beside it.
-- Files: machine-wide state in `ex6.get_folder(owner)` (%APPDATA%/ex6/<owner>). Per-project state in `ex6.project_folder(owner)` (`<cwd>/.ex6/<owner>`: `worktrees/`, `history/`, `workspace/` agent scratch; `workspace.sweep_workspace(app)` culls entries older than 3 days). `.ex6/` gitignores itself and glob/search skip it.
+- Where ex6 stores files:
+  - Machine-wide data goes in `ex6.get_folder(owner)`, which is `%APPDATA%/ex6/<owner>` on Windows.
+  - Per-project data goes in `ex6.project_folder(owner)`, which is `.ex6/<owner>` inside the project.
+  - A project's `.ex6/` folder holds `worktrees/`, `history/` and `workspace/`. Agents use `workspace/` for scratch files.
+  - `workspace.sweep_workspace(app)` deletes workspace files that haven't been touched for 3 days.
+  - `.ex6/` has its own `.gitignore`, so projects don't need to ignore it. glob and search skip it.
 
 # ex6.py Classes:
 Core:
