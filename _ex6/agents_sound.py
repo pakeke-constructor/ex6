@@ -1,3 +1,4 @@
+# Install: python -m pip install python-dotenv
 import hashlib
 import json
 import os
