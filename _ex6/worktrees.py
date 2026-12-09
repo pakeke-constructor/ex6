@@ -1,5 +1,5 @@
 """Git worktrees for agents: `attach(ctx)` gives ctx its own branch + dir (ctx.cwd).
-Stored in `<repo>/.ex6.worktrees/<name>/`, branch `ex6/<name>`. Agent merges itself via shell (see prompt).
+Stored in `<repo>/.ex6/worktrees/<name>/`, branch `ex6/<name>`. Agent merges itself via shell (see prompt).
 `<name>.used` marker next to each worktree: mtime = last used, content = base branch."""
 import os
 import re
@@ -23,7 +23,7 @@ def _root():
 
 
 def _wt_dir():
-    return _root() / ".ex6.worktrees"
+    return _root() / ".ex6" / "worktrees"
 
 
 def _prompt(path, branch, base, main):
@@ -38,13 +38,11 @@ Commit as you go. When the task is done:
 
 
 def add(name, base, branch=None):
-    """Worktree at `.ex6.worktrees/<name>`, created if missing: new `branch` off base, or base itself checked out."""
+    """Worktree at `.ex6/worktrees/<name>`, created if missing: new `branch` off base, or base itself checked out."""
     root = _root()
-    path = root / ".ex6.worktrees" / name
+    path = ex6.project_folder("worktrees", root) / name
     if path.is_dir():
         return path
-    path.parent.mkdir(exist_ok=True)
-    (path.parent / ".gitignore").write_text("*\n")  # keep worktrees out of the main checkout's git status
     args = ["-b", branch] if branch else []
     Repo(root).git.worktree("add", *args, str(path), base)
     for f in WORKTREE_COPY:

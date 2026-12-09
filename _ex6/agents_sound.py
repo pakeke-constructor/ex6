@@ -157,9 +157,9 @@ def _relative(ctx: Context, path: Path) -> str:
 
 def _staged(ctx: Context, path: str) -> Path:
     result = Path(ctx.resolve(path)).resolve()
-    root = Path(ctx.resolve(".workspace/freesound")).resolve()
+    root = Path(ctx.resolve(".ex6/workspace/freesound")).resolve()
     if os.path.commonpath((result, root)) != str(root) or result.suffix.lower() != ".ogg":
-        raise ValueError("staged_path must be an OGG file under .workspace/freesound/.")
+        raise ValueError("staged_path must be an OGG file under .ex6/workspace/freesound/.")
     return result
 
 
@@ -187,10 +187,10 @@ def _download(url: str, destination: Path) -> str:
 
 def freesound_download_preview(ctx: Context, sound_id: int, output_name: str = "",
                                overwrite: bool = False) -> str:
-    """Download a verified HQ OGG preview into .workspace/freesound/ for evaluation."""
+    """Download a verified HQ OGG preview into .ex6/workspace/freesound/ for evaluation."""
     metadata = _get_sound(ctx, sound_id)
     name = _segment(output_name or metadata["title"] or f"sound_{sound_id}", "output_name")
-    destination = Path(ctx.resolve(f".workspace/freesound/{sound_id}-{name}.ogg"))
+    destination = Path(ctx.resolve(f".ex6/workspace/freesound/{sound_id}-{name}.ogg"))
     manifest_path = destination.with_suffix(".json")
     if (destination.exists() or manifest_path.exists()) and not overwrite:
         raise ValueError(f"Staged preview already exists: {_relative(ctx, destination)}")
@@ -199,7 +199,7 @@ def freesound_download_preview(ctx: Context, sound_id: int, output_name: str = "
                       f"Download Freesound #{sound_id} preview to {_relative(ctx, destination)}")
     if denial:
         raise ValueError(f"User denied preview download: {denial}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    ex6.project_folder("workspace/freesound", ctx.resolve("."))
     metadata.update({"preview_kind": "HQ OGG preview", "sha256": _download(metadata["preview_url"], destination)})
     manifest_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return (f"Staged: {_relative(ctx, destination)}\nFreesound #{sound_id}: {metadata['title']} by {metadata['creator']}\n"

@@ -30,6 +30,7 @@ Plugins give absolute control over everything, from orchestration to tools.
 <architecture>
 - `ex6.py`: project file. EVERYTHING is laid out in this file.
 - Debugging: use `app.debug_print(...)`, never stdout. Logs: `ex6.get_folder("logs")/<project>-<path-hash>/debug.log`; `app.debug_path` or `/dbg` gives the exact path. Freezes (boot or a frame >5s) dump all thread stacks to `hang.log` beside it.
+- Files: machine-wide state in `ex6.get_folder(owner)` (%APPDATA%/ex6/<owner>). Per-project state in `ex6.project_folder(owner)` (`<cwd>/.ex6/<owner>`: `worktrees/`, `history/`, `workspace/` agent scratch). `.ex6/` gitignores itself and glob/search skip it.
 
 # ex6.py Classes:
 Core:
@@ -130,7 +131,7 @@ Tools / agents:
 - _ex6/beads.py - hyper-minimal beads (yegge's): one `.beads/<id>.md` per task.
 - _ex6/agents.py - basic agent definitions (system prompts, model presets, tool groups READ/WRITE/SHELL/SUBAGENTS/ASK), Projects often define their own agents.
 - _ex6/reminders.py - after_tool_calls hooks that append reminder tags to tool results (context usage, time, files changed under the agent); also prefixes prompts that interrupt a run.
-- _ex6/agents_long_horizon.py - `/horizon [branch]`: unattended loop that pops ready beads one by one (task branch, main + review agents, merge) inside worktree `.ex6.worktrees/<branch>` (default `horizon_staging`, created off master; master merged in at start). Stops instantly if the base branch moves or HEAD leaves the task branch outside the loop. `/report [branch]` pushes it + compare link vs master. Custom setups: `run_horizon(app, agents, pipeline, base_branch)`.
+- _ex6/agents_long_horizon.py - `/horizon [branch]`: unattended loop that pops ready beads one by one (task branch, main + review agents, merge) inside worktree `.ex6/worktrees/<branch>` (default `horizon_staging`, created off master; master merged in at start). Stops instantly if the base branch moves or HEAD leaves the task branch outside the loop. `/report [branch]` pushes it + compare link vs master. Custom setups: `run_horizon(app, agents, pipeline, base_branch)`.
 - _ex6/agents_sound.py - Freesound SFX sourcing agent; projects call `make_sound_agent(...)` (see `_plugin_examples/_example_sound.py`).
 - _ex6/tool_summaries.py - bash/powershell rows show a cheap-model summary (`bash [!] running tests`; `!` = changes things, `?` = read-only), stored in ctx.data
 - _ex6/scratch_memory.py - agent persistent memory: `edit_scratch_memory(search, replace, write_clear=False)` tool edits `SCRATCH_MEMORY.md` (project root, capped 10k tokens; search="" appends, write_clear=True replaces all), shown via `SCRATCH_MEMORY` system message. Contexts with the tool can't edit AGENTS.md (approve_tool handler: file tools + obvious shell writes)

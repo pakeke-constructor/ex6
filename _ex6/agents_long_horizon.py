@@ -49,7 +49,7 @@ Prefer direct implementation path.
 Generally, for big tasks, it should consist of a few phases:
 PHASE 1: Plan. Explore codebase, map out problem-space. Write some brief high-level ideas. Then, use handoff() tool for PHASE-2.
 PHASE 2: Implement. Code the solution, make changes. If you run into big issues, feel free to flip back to PHASE-1 plan-mode
-PHASE 3: Smoke test. If you need, write a file into .workspace, and use it to test the stuff you just worked on.
+PHASE 3: Smoke test. If you need, write a file into .ex6/workspace, and use it to test the stuff you just worked on.
 
 <engineering_judgement>
 - IF YOU GET STUCK: Consider the *intention* of the task, and how it affects the end user / api consumers. You are free to relax / change the requirements if the problem is particularly difficult, or hacky.
@@ -66,11 +66,11 @@ PHASE 3: Smoke test. If you need, write a file into .workspace, and use it to te
 - Avoid backwards-compatibility hacks. If something is unused, delete it.
 
 <workspace>
-The `.workspace/**` folder is your scratch space for this task.
+The `.ex6/workspace/**` folder is your scratch space for this task.
 
-Put ALL temp files, smoke tests, screenshots and outputs in `.workspace/`.
-Don't delete anything in `.workspace/`; it is archived after the task so a human can audit your work / help you in the future.
-`.workspace/` is gitignored, so `glob`/`search` may skip it; use exact paths to read your own files back.
+Put ALL temp files, smoke tests, screenshots and outputs in `.ex6/workspace/`.
+Don't delete anything in `.ex6/workspace/`; it is archived after the task so a human can audit your work / help you in the future.
+`glob`/`search` skip `.ex6/`; use exact paths to read your own files back.
 </workspace>
 </agent_tactics>
 
@@ -157,14 +157,16 @@ Give short feedback at a high level. The agent will be smart enough to interpret
 
 
 
-HISTORY_DIR = ".ex6.history"
-PENDING_DIR = os.path.join(HISTORY_DIR, "_pending") # context dumps, until the audit folder is named
+def pending_dir():
+    """Context dumps, until archive() names the audit folder."""
+    return ex6.project_folder("history") / "_pending"
 
 
 def dump_context(ctx):
-    os.makedirs(PENDING_DIR, exist_ok=True)
-    i = sum(f.startswith(ctx.name + ".") for f in os.listdir(PENDING_DIR))
-    with open(os.path.join(PENDING_DIR, f"{ctx.name}.{i}.txt"), "w", encoding="utf-8") as f:
+    pending = pending_dir()
+    pending.mkdir(exist_ok=True)
+    i = sum(f.startswith(ctx.name + ".") for f in os.listdir(pending))
+    with open(pending / f"{ctx.name}.{i}.txt", "w", encoding="utf-8") as f:
         f.write(format_context(ctx))
 
 
@@ -228,6 +230,7 @@ def setup_worktree(base_branch):
     if base_branch not in [h.name for h in main_repo.heads]:
         main_repo.git.branch(base_branch, main)
     repo = git.Repo(worktrees.add(base_branch.replace("/", "-"), base_branch))
+    ex6.project_folder("workspace", repo.working_tree_dir) # agents' scratch dir; its .ex6/.gitignore keeps it out of commits
     if repo.is_dirty(untracked_files=True):
         raise RuntimeError(f"{repo.working_tree_dir} is dirty")
     repo.git.checkout(base_branch)
@@ -275,13 +278,14 @@ def fix_review(main_agent, feedback):
 
 
 def archive(t, tag, root):
-    """Move this task's context dumps + the worktree's .workspace into a new history folder. Leaves no _pending behind."""
-    audit = os.path.join(HISTORY_DIR, f"{time.strftime('%Y%m%d_%H%M%S')}_{tag}")
-    os.makedirs(PENDING_DIR, exist_ok=True)
-    os.rename(PENDING_DIR, audit)
-    workspace = os.path.join(root, ".workspace")
+    """Move this task's context dumps + the worktree's .ex6/workspace into a new history folder. Leaves no _pending behind."""
+    audit = ex6.project_folder("history") / f"{time.strftime('%Y%m%d_%H%M%S')}_{tag}"
+    pending = pending_dir()
+    pending.mkdir(exist_ok=True)
+    os.rename(pending, audit)
+    workspace = os.path.join(root, ".ex6", "workspace")
     if os.path.exists(workspace):
-        shutil.move(workspace, os.path.join(audit, ".workspace"))
+        shutil.move(workspace, audit / "workspace")
     with open(os.path.join(audit, "task.md"), "w", encoding="utf-8") as f:
         f.write(t)
     return audit
@@ -292,7 +296,7 @@ def fail_task(repo, title, agents, error):
     repo.git.add(A=True)
     repo.git.commit("--allow-empty", m=f"horizon failed: {title}\n\n{error}")
     for ctx in agents:
-        dump_context(ctx) # dumps + .workspace survive; archived with the next successful attempt
+        dump_context(ctx) # dumps + workspace survive; archived with the next successful attempt
         ctx.clear()
         ctx.purge_cache()
 
@@ -368,7 +372,7 @@ def horizon_loop(agents, pipeline, repo, base_branch):
     root = repo.working_tree_dir
     base_sha = repo.commit(base_branch).hexsha # only our own merges may move it
     failures = 0
-    shutil.rmtree(PENDING_DIR, ignore_errors=True) # stale dumps from an aborted run / stray handoffs; archive() empties it after every task
+    shutil.rmtree(pending_dir(), ignore_errors=True) # stale dumps from an aborted run / stray handoffs; archive() empties it after every task
     while failures < 3:
         if repo.commit(base_branch).hexsha != base_sha:
             raise RuntimeError(f"{base_branch} moved outside the horizon loop")
@@ -395,13 +399,11 @@ def horizon_loop(agents, pipeline, repo, base_branch):
     raise RuntimeError("3 failures in a row; stopping")
 
 
-HORIZON_LOCK = threading.Lock() # one loop at a time; they'd share _pending, .workspace and git
+HORIZON_LOCK = threading.Lock() # one loop at a time; they'd share _pending, workspace and git
 
 
 def assert_horizon_valid(root):
     assert beads.ready(root), "no ready beads"
-    ignored = [l.strip().strip("/") for l in read_text(os.path.join(root, ".gitignore")).splitlines()]
-    assert HISTORY_DIR in ignored, f"{HISTORY_DIR} must be in .gitignore"
 
 
 def default_agents(app, preset=OPUS):

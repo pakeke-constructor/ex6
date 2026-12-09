@@ -160,6 +160,16 @@ def get_folder(owner: Optional[str] = None) -> Path:
     return folder
 
 
+def project_folder(owner: str, root: Optional[str] = None) -> Path:
+    """Per-project state folder `<root or cwd>/.ex6/<owner>`. `.ex6/` gitignores itself, so projects need no .gitignore edits."""
+    base = Path(root or os.getcwd()) / ".ex6"
+    folder = base / owner
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (base / ".gitignore").exists():
+        (base / ".gitignore").write_text("*\n")
+    return folder
+
+
 
 
 _tiktoken_enc = None
