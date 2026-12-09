@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
-from git import Repo, GitCommandError
+from git import Repo, GitCommandError, InvalidGitRepositoryError
 import ex6
 
 CLEANUP_MB = 500
@@ -136,7 +136,10 @@ def _remove(path, app):
 
 def cleanup(app):
     """Over CLEANUP_MB: remove stale worktrees (oldest first) not used by a live context."""
-    folder = _wt_dir()
+    try:
+        folder = _wt_dir()
+    except InvalidGitRepositoryError:
+        return
     if not folder.is_dir():
         return
     Repo(_root()).git.worktree("prune")
@@ -191,7 +194,11 @@ def wt(tui, base: Optional[str]):
 @ex6.command
 def wts(tui):
     'List ex6 git worktrees.'
-    folder = _wt_dir()
+    try:
+        folder = _wt_dir()
+    except InvalidGitRepositoryError:
+        tui.echo("not a git repository", error=True)
+        return
     paths = [p for p in folder.iterdir() if p.is_dir()] if folder.is_dir() else []
     live = _live_cwds(tui.app)
     lines = [f"{len(paths)} worktrees in {folder}", ""]

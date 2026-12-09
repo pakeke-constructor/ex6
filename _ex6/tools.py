@@ -1447,7 +1447,8 @@ class _HumanPanel:
     def layout(self, r, focused):
         x, y, w, h = r
         pad = 0 if self.ctx._zoom else 1
-        input_r, box_r = ex6._input_layout(self.editor, x, w, pad, y + h, x + w, focused)
+        main_r = ex6.Region(0, 0, x + w, y + h)
+        input_r, box_r = ex6._input_layout(self.editor, main_r, main_r.split_left(x)[1], pad, focused)
         content_r = ex6.Region(x + pad, y, w - pad, input_r[1] - 1 - y)
         return input_r, box_r, content_r
 
@@ -1459,7 +1460,7 @@ class _HumanPanel:
         bx, bw = (0, buf.w) if box_r else (x, w)
         div_y = input_r[1] - 1
         buf.fill(ex6.Region(bx, div_y, bw, y + h - div_y), ' ')
-        ex6._draw_input_frame(self.ctx, buf, box_r, x, w, div_y)
+        ex6._draw_input_frame(self.ctx, buf, box_r, ex6.Region(x, div_y, w, 1))
         self.draw_content(buf, content_r)
         self.editor.render(buf, input_r, txt_color=th.warning, cursor=focused)
         buf.puts(input_r[0], div_y, f" {self.editor_label} ", txt_color=th.accent_alt)

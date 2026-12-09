@@ -50,6 +50,7 @@ HANG_DUMP_SECONDS: float = 5
 
 
 # Seconds to wait for the rest of an escape sequence after Esc. `ESCDELAY` env var (ms) overrides; ssh defaults to 25ms.
+# (useful to tune when running ex6 over ssh connection.)
 if os.environ.get("ESCDELAY"):
     ESC_DELAY: float = int(os.environ["ESCDELAY"]) / 1000
 else:
