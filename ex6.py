@@ -529,17 +529,26 @@ def run_tui():
     try:
         _load_plugins(app)
         if not tui.contexts:
-            if input("You haven't defined any contexts. Initiate auto setup? [y/N] ").strip().lower() not in ("y", "yes"):
+            app.call("bootstrap", app)
+            if not tui.contexts:
                 return
-            import ex6_setup
-            ex6_setup.run()
-            _load_plugins(app)
         _run_tui_loop(tui, real_stdout, real_stderr)
     finally:
         sys.stdout, sys.stderr = real_stdout, real_stderr
         threading.excepthook = old_thread_hook
         faulthandler.cancel_dump_traceback_later()
         app.tui = None
+
+
+@_handleable
+def bootstrap(app):
+    """Runs after plugin load if no plugin added a context. Handlers add contexts (or scaffold files) and return True.
+    Default: offer to write a starter plugin into cwd, then reload plugins."""
+    if input("You haven't defined any contexts. Initiate auto setup? [y/N] ").strip().lower() not in ("y", "yes"):
+        return
+    import ex6_setup
+    ex6_setup.run()
+    _load_plugins(app)
 
 
 @_handleable
