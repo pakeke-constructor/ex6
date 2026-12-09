@@ -1,4 +1,4 @@
-# Shared provider helpers: invoke logging (invokes2.db) and /usage.
+# Shared provider helpers: invoke logging (invokes2.db).
 
 import json
 import hashlib
@@ -9,15 +9,6 @@ import uuid
 import zlib
 from pathlib import Path
 import ex6
-
-
-@ex6.command
-def usage(tui):
-    """Show today's spending."""
-    lines = [
-        f"Today: ${tui.app.budget.get_cost():.4f} / ${tui.app.budget.get_limit():.2f}",
-    ]
-    ex6.text_panel(tui, lines)
 
 
 def _log_safe(value):

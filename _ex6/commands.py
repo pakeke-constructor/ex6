@@ -9,6 +9,7 @@ import textwrap
 import time
 import uuid
 import ex6
+from _ex6 import models
 
 
 def setup(app):
@@ -72,11 +73,12 @@ def crash(tui):
 
 @ex6.command
 def dmp(tui):
-    'Dump current context to .EX6_CONTEXT_DUMP.txt.'
+    'Dump current context to context_dump.txt next to debug.log.'
     ctx = tui.current
     if not ctx: return
-    with open(".EX6_CONTEXT_DUMP.txt", "w", encoding="utf-8") as f:
-        f.write(format_context(ctx))
+    path = tui.app.debug_path.with_name("context_dump.txt")
+    path.write_text(format_context(ctx), encoding="utf-8")
+    tui.echo(f"dumped to {path}")
 
 
 def format_context(ctx) -> str:
@@ -222,8 +224,7 @@ def cm(tui, msg: Optional[str]):
         stat = _git("diff", "--stat", "-M", "HEAD").stdout
         hint = f"\nUser hint: {msg}" if msg else ""
         user = f"Write a commit message for this diff:{hint}\n\n{stat}\n{diff[:8000]}"
-        from _ex6.models import M
-        commit_msg = _llm_one_shot(tui.app, M.GPT_LUNA_LATEST.id, CM_SYSTEM_PROMPT, user)
+        commit_msg = _llm_one_shot(tui.app, models.LUNA_LATEST, CM_SYSTEM_PROMPT, user)
         s["lines"].append(commit_msg)
         s["status"] = "Committing"
         result = _git("commit", "-m", commit_msg)

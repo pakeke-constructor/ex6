@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 import ex6
 from ex6 import Context, Message
-from _ex6.models import M
+from _ex6 import models
 from _ex6.tools import ENV_PROMPT, _approve, ask_user_question, git_working_tree, glob, read_audio, read_file
 
 API_ROOT = "https://freesound.org/apiv2"
@@ -359,7 +359,7 @@ def make_sound_agent(app: ex6.App, project: str, sfx_dir: str = "assets/sfx",
                      credits_file: str = "CREDITS.txt", **context_kwargs) -> Context:
     """Build a Freesound sourcing agent. Needs FREESOUND_API_KEY in project .env and an audio-capable model.
     context_kwargs override Context fields (name, model, reasoning, invoke_llm, messages, ...)."""
-    kwargs = dict(name="sound_agent", model=M.GEMINI_LATEST.id, reasoning="high",
+    kwargs = dict(name="sound_agent", model=models.GEMINI_LATEST, reasoning="high",
                   messages=[SOUND_PROMPT, ENV_PROMPT], ephemeral=True)
     ctx = Context(app, **{**kwargs, **context_kwargs})
     ctx.data["sound:project"] = project

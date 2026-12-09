@@ -3,7 +3,6 @@
 
 
 from _ex6 import provider_openai, provider_anthropic
-from _ex6.models import M
 from _ex6.tools import read_headers, read_body, glob, search, write_file, read_file, read_image, ask_user_question, handoff, COMMANDLINE_TOOL, git_working_tree, explore_agent, subagent, AGENTS_MD, ENV_PROMPT, edit_file
 from _ex6.skills import load_skill
 from _ex6.beads import BD_PROMPT
@@ -11,6 +10,7 @@ from _ex6.web_tools import websearch_agent
 from _ex6.reminders import context_usage_reminder, time_reminder
 import ex6
 from ex6 import Context, Message
+from _ex6 import models
 
 import os
 from typing import Any, Optional
@@ -101,14 +101,14 @@ GOOD: "Bug in auth middleware. Token expiry check use `<` not `<=`. Fix:"
 
 
 # Partial contexts: Context(app, **OPUS)
-SONNET: dict[str, Any] = dict(name="SONNET", model=M.SONNET_LATEST.id, reasoning="high")
-OPUS: dict[str, Any]   = dict(name="OPUS", model=M.OPUS_LATEST.id, reasoning="high")
+SONNET: dict[str, Any] = dict(name="SONNET", model=models.SONNET_LATEST, reasoning="high")
+OPUS: dict[str, Any]   = dict(name="OPUS", model=models.OPUS_LATEST, reasoning="high")
 
-LUNA: dict[str, Any]   = dict(name="LUNA", model=M.GPT_LUNA_LATEST.id, reasoning="high")
-TERRA: dict[str, Any]  = dict(name="TERRA", model=M.GPT_TERRA_LATEST.id, reasoning="high")
+LUNA: dict[str, Any]   = dict(name="LUNA", model=models.LUNA_LATEST, reasoning="high")
+TERRA: dict[str, Any]  = dict(name="TERRA", model=models.TERRA_LATEST, reasoning="high")
 # right now, GPT_56_SOL is stronger that GPT-6.
-SOL: dict[str, Any]    = dict(name="SOL", model=M.GPT_56_SOL.id, reasoning="high")
-ASTRA: dict[str, Any]  = dict(name="ASTRA", model=M.GPT_ASTRA_LATEST.id, reasoning="high")
+SOL: dict[str, Any]    = dict(name="SOL", model="openai/gpt-5.6-sol", reasoning="high")
+ASTRA: dict[str, Any]  = dict(name="ASTRA", model=models.ASTRA_LATEST, reasoning="high")
 
 
 

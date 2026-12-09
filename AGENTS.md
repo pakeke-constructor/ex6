@@ -33,7 +33,7 @@ Plugins give absolute control over everything, from orchestration to tools.
 
 # ex6.py Classes:
 Core:
-- `App`: plugin registry (commands, overrides, handlers, context hooks), theme, budget. `app.call(name, ...)` dispatches overridables/handleables.
+- `App`: plugin registry (commands, overrides, handlers, context hooks), theme. `app.call(name, ...)` dispatches overridables/handleables.
 
 - `TUI`: holds contexts, `current`, mode (normal/insert), `zoom`, `favorite` (template for `n`), `ui_panel_stack` (modal draw fns). Main loop in `_tui_loop`.
 
@@ -62,7 +62,6 @@ If you need to store more complex data (like lists, dicts, objects), you must us
 </Context>
 
 - `Message`: represents a message (system, user, assistant, tool). Content can be str, ToolResult, or callable(ctx) for dynamic/lazy content (snapshotted for caching). System msgs carry tools: `with_tools` (same name replaces in place), `without_tools(name_or_fn)`.
-- `DailyBudget`: daily spend tracking + limit (`app.budget`).
 - `Theme`: color palette dataclass (`app.theme`).
 
 LLM / tools:
@@ -138,13 +137,12 @@ Tools / agents:
 - _ex6/sigils.py - `;ssot`, `;git`, `;fast`, etc. in a prompt expand to `<user_reminder>` blocks on Enter (transform_user_prompt handler)
 
 Providers / models:
-- _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB), /usage.
-- _ex6/provider_openrouter.py - openrouter provider, fallback invoke_llm handler (order=100) for every model. Also cache_manually, supports_audio handler.
+- _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB).
+- _ex6/provider_openrouter.py - openrouter provider, fallback invoke_llm handler (order=100) for every model. Owns daily spend tracking (provider-reported cost, else $0): `DAILY_LIMIT` (default $25, None = off), `spent_today()`, /usage. Also cache_manually, supports_audio handler.
 - _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image)
 - _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH
 - _ex6/providers_test.py - smoke test for silent provider failures (caching, tool args/results, images, protocol drift).
-- _ex6/models.py - model registry `M` (ModelInfo: id, ctx window, pricing)
-- _ex6/global_spend_limit.py - sets app.budget.limit
+- _ex6/models.py - plain model id constants (`OPUS_LATEST`, `SOL_LATEST`, `LUNA_LATEST`, ...). Plugins use these or plain id strings; no registry/pricing.
 
 UI / commands:
 - _ex6/commands.py - commands like /clr, /cm, registered via @ex6.command. Per-agent actions are core keys
@@ -168,7 +166,7 @@ Not loaded (underscore-prefixed):
 ## UI layout / UX:
 One screen, two panels side by side:
 Left panel - list of named contexts (agents); select one to work in.
-Right panel - The chat window. Contains the selected agent: header (name, model, provider, budget, ctx bar, tool count), its full transcript (scrollable), and its input box + footer (/command autocomplete).
+Right panel - The chat window. Contains the selected agent: header (name, model, provider, ctx bar, tool count), its full transcript (scrollable), and its input box + footer (/command autocomplete).
 
 Follows a vim-like style:
 NORMAL = navigate and act. Core keymap: j k, i/space/a (edit request or prompt), Enter (submit request, otherwise edit prompt), / (command), h (visit waiting request in NORMAL), g go, z yolo, w zoom, ctrl-u/d scroll, s/ctrl-x stop, f/o fork, n new (from `tui.favorite`), yy yr yc (yank), p dd da cc cd ca, ?. `?` and /help list them (`ex6.text_panel`).

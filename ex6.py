@@ -13,9 +13,6 @@ import functools
 import re
 
 
-os.environ.setdefault('ESCDELAY', '25')  # reduce escape key delay (ms)
-# (if using SSH, you might want to set this higher. Ask some LLM to explain why.)
-
 sys.modules['ex6'] = sys.modules[__name__]  # so plugins can `import ex6`
 
 class _StdoutSink:
@@ -30,19 +27,12 @@ class _StdoutSink:
     def flush(self): pass
     def isatty(self): return False
 
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from blessed import Terminal
-from typing import Union, Tuple, List, Optional, Literal, Callable
+from typing import Union, Tuple, List, Optional, Literal, Callable, Any, get_origin, get_args, get_type_hints
 import time
 from dataclasses import dataclass, field, InitVar
-from typing import Optional,Any
 import threading
 import inspect
-from typing import get_origin, get_args, get_type_hints
 import copy
-import time
-import glob
 import difflib
 import atexit
 import faulthandler
@@ -59,10 +49,11 @@ HANG_DUMP_SECONDS: float = 5
 
 
 
-ESC_DELAY: float = 0
-# NOTE: if you are running ex6 through ssh or something,
-# (eg on a VPS) you might want to set this to 25 or 50 or something.
-# To understand why, ask an LLM about it
+# Seconds to wait for the rest of an escape sequence after Esc. `ESCDELAY` env var (ms) overrides; ssh defaults to 25ms.
+if os.environ.get("ESCDELAY"):
+    ESC_DELAY: float = int(os.environ["ESCDELAY"]) / 1000
+else:
+    ESC_DELAY: float = 0.025 if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY") else 0
 
 
 # Type aliases for output rendering
@@ -153,11 +144,13 @@ def _coerce_arg(value: str, typ):
 
 
 def get_folder(owner: Optional[str] = None) -> Path:
-    """Returns app data folder namespaced by owner (plugin id): %APPDATA%/ex6/<owner> on Windows, ~/ex6/<owner> on Unix."""
+    """App data folder namespaced by owner (plugin id): %APPDATA%/ex6, ~/Library/Application Support/ex6 (mac), $XDG_DATA_HOME/ex6 or ~/.local/share/ex6."""
     if sys.platform == "win32":
-        base = Path(os.environ.get("APPDATA", Path.home()))
+        base = Path(os.environ.get("APPDATA") or Path.home())
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
     else:
-        base = Path.home()
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
     if owner:
         folder = base / "ex6" / owner
     else:
@@ -168,75 +161,15 @@ def get_folder(owner: Optional[str] = None) -> Path:
 
 
 
-class DailyBudget:
-    def __init__(self, limit: Optional[float] = 15.0):
-        self.limit = limit
-        self.cost = 0.0
-        self.date = ""
-        self.usage_mtime = None
-        self.lock = threading.Lock()
-        self.path = get_folder() / "usage.json"
-
-    def get_limit(self) -> float:
-        return 1000 if self.limit is None else self.limit
-
-    def _ensure_loaded(self):
-        today = datetime.now().strftime("%Y-%m-%d")
-        path = self.path
-        try:
-            mtime = path.stat().st_mtime
-        except:
-            mtime = None
-        if self.date == today and mtime == self.usage_mtime:
-            return
-        self.cost = 0.0
-        self.date = today
-        try:
-            data = json.loads(path.read_text())
-            if data.get("date") == today:
-                self.cost = data.get("cost", 0.0)
-        except: pass
-        self.usage_mtime = mtime
-
-    def get_cost(self) -> float:
-        with self.lock:
-            self._ensure_loaded()
-            return self.cost
-
-    def is_over(self) -> bool:
-        return self.get_cost() >= self.get_limit()
-
-    def add_cost(self, cost: float):
-        with self.lock:
-            self._ensure_loaded()
-            self.cost += cost
-            path = self.path
-            tmp = path.with_suffix(".tmp")
-            try:
-                tmp.write_text(json.dumps({"date": self.date, "cost": self.cost}))
-                os.replace(tmp, path)
-                self.usage_mtime = path.stat().st_mtime
-            except: pass
-
-
 _tiktoken_enc = None
 
-def _o200k(s: str) -> int:
+def get_token_estimate(s: str) -> int:
+    """Local estimate (no network): o200k tokens."""
     global _tiktoken_enc
     if _tiktoken_enc is None:
         import tiktoken
         _tiktoken_enc = tiktoken.get_encoding("o200k_base")
     return len(_tiktoken_enc.encode(s, disallowed_special=()))
-
-
-def get_token_estimate(s: str, model: str = "") -> int:
-    if model.startswith("openai/"):
-        return _o200k(s)
-    elif model.startswith("anthropic/"):
-        # Claude 5.5: real ~= 1.71 * o200k, fit from invokes.db input deltas.
-        return math.ceil(_o200k(s) * 1.7)
-    # Other: mixed prose/code/JSON estimate with safety margin.
-    return math.ceil(len(s.encode("utf-8")) / 3.2)
 
 
 @dataclass(frozen=True)
@@ -389,14 +322,11 @@ class App:
         self.remaps = {"insert": {}}  # mode -> {lhs token tuple: rhs token tuple}
         self.context_hooks = {kind: [] for kind in CONTEXT_HOOK_KINDS}
         self.overrides = {}
-        self.default_implementations = {}
         self._overridden = set()
         self.handleables = {}
         self.handlers = {}
         self.theme = Theme()
         self.plugin_data = {}
-        self.diagnostics = {}
-        self.budget = DailyBudget()
         self.max_tool_output: int = 150000  # characters per tool result
         root = Path.cwd().resolve()
         project_path = os.path.normcase(str(root))
@@ -485,7 +415,6 @@ class App:
         return self.add_context_hook("after_llm_turn", fn)
 
     def _register_overridable(self, fn):
-        self.default_implementations[fn.__name__] = fn
         self.overrides.setdefault(fn.__name__, fn)
         return fn
 
@@ -512,10 +441,6 @@ class App:
         self.handlers[name].sort(key=lambda item: item[0])
         return fn
 
-    def get_implementation(self, name, default=False):
-        registry = self.default_implementations if default else self.overrides
-        return registry[name]
-
     def call(self, name, *args, **kwargs):
         """Call handlers until one returns truthy, otherwise fall back to the default implementation."""
         if name in self.handleables:
@@ -533,9 +458,6 @@ class App:
             if result is not None:
                 value = result
         return self.handleables[name](value, *args, **kwargs)
-
-    def iter_commands(self):
-        return self.commands.items()
 
     def dispatch_command(self, tui: TUI, text: str):
         if not text.startswith("/"): return False
@@ -598,7 +520,8 @@ def run_tui():
         if not tui.contexts:
             if input("You haven't defined any contexts. Initiate auto setup? [y/N] ").strip().lower() not in ("y", "yes"):
                 return
-            bootstrap()
+            import ex6_setup
+            ex6_setup.run()
             _load_plugins(app)
         _run_tui_loop(tui, real_stdout, real_stderr)
     finally:
@@ -649,7 +572,7 @@ class Message:
     attachments: dict[str, Attachment] = field(default_factory=dict)
     _snapshot: Optional[str] = field(default=None, repr=False) # Snapshot ensures caching holds when we have callable messages with dynamic content
     _current_tokens: Optional[int] = field(default=None, repr=False)
-    _token_estimate: Optional[tuple] = field(default=None, repr=False, compare=False)  # ((text, model), count): agent list counts every frame
+    _token_estimate: Optional[tuple] = field(default=None, repr=False, compare=False)  # (text, count): agent list counts every frame
     _render_cache: Optional[tuple] = field(default=None, repr=False, compare=False)  # (text, theme, lines): output_renderer results
     _height_cache: Optional[tuple] = field(default=None, repr=False, compare=False)  # (key, rows): lets render_transcript skip off-screen messages
 
@@ -914,7 +837,10 @@ def tool_to_schema(name: str, fn: Callable) -> dict:
 
 
 
-SPIN = "/-\\|"
+SPIN = "/—\\|"
+
+def spinner():
+    return SPIN[int(time.time() * 8) % len(SPIN)]
 
 @_handleable
 def render_tool_call(ctx, call, result):
@@ -943,7 +869,7 @@ def tool_call_tokens(ctx, call, result) -> int:
     if n is None:
         args = call["args"]
         s = args if isinstance(args, str) else json.dumps(args, default=str)
-        n = get_token_estimate(s + tool_result_text(result), ctx.model)
+        n = get_token_estimate(s + tool_result_text(result))
         for a in getattr(result, "attachments", ()):
             if isinstance(a, ImageAttachment):
                 n += min(1600, a.width * a.height // 750)
@@ -957,7 +883,7 @@ def _fmt_tokens(n):
 
 def render_tool_line(buf, x, y, w, ctx, row, th):
     if row.status == 'running':
-        label, color = f" {SPIN[int(time.time() * 8) % 4]} ", th.warning
+        label, color = f" {spinner()} ", th.warning
     elif row.status == 'error':
         label, color = " x ", th.error
     else:
@@ -1095,7 +1021,7 @@ class Context:
 
     messages: InitVar[Optional[list[Message]]] = None
     tools: list[Callable] = field(default_factory=list)
-    max_tokens: int = 200000
+    max_tokens: int = 200_000
     max_tool_output: int | None = None  # characters per tool result; None uses app.max_tool_output
     parent: Optional[str] = None # name of parent context (for subagents)
     ephemeral: bool = False
@@ -1135,8 +1061,6 @@ class Context:
     _context_hooks: dict = field(default_factory=lambda: {kind: [] for kind in CONTEXT_HOOK_KINDS}, init=False, repr=False)
     _messages: list = field(default_factory=list, init=False, repr=False)
     _msg_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
-    _read_snapshots: dict[str,bytes] = field(default_factory=dict, init=False, repr=False) # path -> contents at last read/write
-    _line_snapshots: dict = field(default_factory=dict, init=False, repr=False) # path -> {line_no: line_content}
 
     @property
     def context_hooks(self):
@@ -1187,9 +1111,9 @@ class Context:
                 if message._current_tokens is not None:
                     total += message._current_tokens
                     break
-                key = (tool_result_text(message.get_msg(self)), self.model)
-                if message._token_estimate is None or message._token_estimate[0] != key:
-                    message._token_estimate = (key, get_token_estimate(*key))
+                text = tool_result_text(message.get_msg(self))
+                if message._token_estimate is None or message._token_estimate[0] != text:
+                    message._token_estimate = (text, get_token_estimate(text))
                 total += message._token_estimate[1]
 
             if self.pending_message:
@@ -1235,51 +1159,12 @@ class Context:
     def is_settled(self, grace=0.3):
         return bool(self.last_invoke_time_end) and not self.is_running() and time.time() - self.last_invoke_time_end >= grace
 
-    def mark_file_read(self, path, read_line_numbers=None):
-        p = self.resolve(path)
-        with open(p, "rb") as f:
-            data = f.read()
-        self._read_snapshots[p] = data
-        if read_line_numbers is not None:
-            lines = data.decode().splitlines()
-            if p not in self._line_snapshots:
-                self._line_snapshots[p] = {}
-            self._line_snapshots[p].update({n: lines[n-1] for n in read_line_numbers})
-
-    def get_line_snapshot(self, path):
-        return self._line_snapshots.get(self.resolve(path), {})
-
     def resolve(self, path: str) -> str:
         """Resolve a path relative to this context's cwd."""
         if os.path.isabs(path):
             return os.path.normpath(path)
         base = self.cwd or os.getcwd()
         return os.path.normpath(os.path.join(base, path))
-
-    def file_changed_since_read(self, path):
-        """True if this ctx read/wrote the file and it has changed since. Unseen files: False."""
-        p = self.resolve(path)
-        if p not in self._read_snapshots:
-            return False
-        with open(p, "rb") as f:
-            return self._read_snapshots[p] != f.read()
-
-    def read_snapshot(self, path) -> bytes | None:
-        """File contents as of this ctx's last read/write, or None if unseen."""
-        return self._read_snapshots.get(self.resolve(path))
-
-    def changed_files(self) -> list[tuple[str, bytes, bytes | None]]:
-        """(path, contents at last read/write, current contents or None if deleted) for every seen file that changed since."""
-        out = []
-        for p, old in list(self._read_snapshots.items()):
-            try:
-                with open(p, "rb") as f:
-                    new = f.read()
-            except FileNotFoundError:
-                new = None
-            if new != old:
-                out.append((p, old, new))
-        return out
 
     def with_tools(self, tools: list[Callable]) -> 'Context':
         for fn in tools:
@@ -1457,8 +1342,6 @@ class Context:
                 i += 1
             del self._messages[i:]
             self._reset_run_state(fresh=True)
-            self._read_snapshots = {}
-            self._line_snapshots = {}
             self.data_volatile = {}
 
     def _clone(self, new_name: str, messages: list[Message]) -> 'Context':
@@ -1469,8 +1352,6 @@ class Context:
         cpy._pending_inputs = []
         cpy._context_hooks = {kind: list(fns) for kind, fns in self._context_hooks.items()}
         cpy._messages = messages
-        cpy._read_snapshots = dict(self._read_snapshots)
-        cpy._line_snapshots = {k: dict(v) for k, v in self._line_snapshots.items()}
         cpy.data = StrictDataDict(self.data)
         cpy.data_volatile = {}
         cpy._input_box = None
@@ -1503,10 +1384,6 @@ class Context:
 #====================================
 # UI, rendering, input, main-loop:
 #====================================
-
-
-Rect = Tuple[int, int, int, int]  # (x, y, w, h)
-RegionLike = Union['Region', Rect]
 
 
 class _HumanReply:
@@ -1550,7 +1427,6 @@ class ScreenBuffer:
         self._prev_styles: List[List[Optional[str]]] = [['\x00'] * w for _ in range(h)]
         self._prev_txt_colors: List[List[Optional[str]]] = [['\x00'] * w for _ in range(h)]
         self._prev_bg_colors: List[List[Optional[str]]] = [['\x00'] * w for _ in range(h)]
-        self._invalidated = False
 
     def put(self, x, y, char, style=None, txt_color=None, bg_color=None):
         if 0 <= x < self.w and 0 <= y < self.h:
@@ -1572,9 +1448,6 @@ class ScreenBuffer:
         self.styles[y][a:b] = [style] * n
         self.txt_colors[y][a:b] = [txt_color] * n
         self.bg_colors[y][a:b] = [bg_color] * n
-
-    def invalidate(self):
-        self._invalidated = True
 
     def clear_line(self, y):
         if not 0 <= y < self.h:
@@ -1619,11 +1492,8 @@ class ScreenBuffer:
     def flush(self, term, output=None):
         chars, styles, fgs, bgs = self.chars, self.styles, self.txt_colors, self.bg_colors
         pc, ps, pf, pb = self._prev_chars, self._prev_styles, self._prev_txt_colors, self._prev_bg_colors
-        if self._invalidated:
-            rows = range(self.h)
-        else:  # whole-row compares run at C speed
-            rows = [y for y in range(self.h) if chars[y] != pc[y] or fgs[y] != pf[y] or styles[y] != ps[y] or bgs[y] != pb[y]]
-        self._invalidated = False
+        # whole-row compares run at C speed
+        rows = [y for y in range(self.h) if chars[y] != pc[y] or fgs[y] != pf[y] or styles[y] != ps[y] or bgs[y] != pb[y]]
 
         out = []
         for y in rows:
@@ -1650,20 +1520,12 @@ class ScreenBuffer:
         self.txt_colors, self._prev_txt_colors = pf, fgs
         self.bg_colors, self._prev_bg_colors = pb, bgs
 
-    def fill(self, r: Rect, char='█', style=None, txt_color=None, bg_color=None):
+    def fill(self, r: 'Region', char='█', style=None, txt_color=None, bg_color=None):
         x, y, w, h = r
         for row in range(max(0, y), min(self.h, y + h)):
             self.put_cells(x, row, [char] * w, style, txt_color, bg_color)
 
-    def rect(self, r: Rect, char='█', style=None, txt_color=None, bg_color=None):
-        x, y, w, h = r
-        self.put_cells(x, y, [char] * w, style, txt_color, bg_color)
-        self.put_cells(x, y + h - 1, [char] * w, style, txt_color, bg_color)
-        for row in range(y + 1, y + h - 1):
-            self.put(x, row, char, style, txt_color, bg_color)
-            self.put(x + w - 1, row, char, style, txt_color, bg_color)
-
-    def rect_line(self, r: Rect, style=None, txt_color=None, bg_color=None):
+    def rect_line(self, r: 'Region', style=None, txt_color=None, bg_color=None):
         x, y, w, h = r
         if w < 2 or h < 2: return
         self.put_cells(x, y, '┌' + '─' * (w - 2) + '┐', style, txt_color, bg_color)
@@ -1672,11 +1534,11 @@ class ScreenBuffer:
             self.put(x, row, '│', style, txt_color, bg_color)
             self.put(x + w - 1, row, '│', style, txt_color, bg_color)
 
-    def hline(self, r: Rect, style=None, txt_color=None, bg_color=None):
+    def hline(self, r: 'Region', style=None, txt_color=None, bg_color=None):
         x, y, w, _ = r
         self.put_cells(x, y, '─' * w, style, txt_color, bg_color)
 
-    def vline(self, r: Rect, style=None, txt_color=None, bg_color=None):
+    def vline(self, r: 'Region', style=None, txt_color=None, bg_color=None):
         x, y, _, h = r
         for i in range(h):
             self.put(x, y + i, '│', style, txt_color, bg_color)
@@ -1725,32 +1587,6 @@ class ScreenBuffer:
     def writer(self, x, y, w):
         return WrapWriter(self, x, y, w)
 
-    def print_contained(self, txt: str, r: Rect, style=None, txt_color=None, bg_color=None, wrap=True, newlines=True) -> int:
-        x, y, w, h = r
-        if not newlines:
-            txt = txt.replace('\n', ' ')
-        txt = txt.replace('\r\n', '\n').replace('\r', '\n')
-        row, col = 0, 0
-        for li, line in enumerate(txt.split('\n')):
-            if li: row += 1
-            col = 0
-            if not wrap:
-                if row < h:
-                    col = max(0, min(len(line), w))
-                    self.put_cells(x, y + row, line[:col], style, txt_color, bg_color)
-                continue
-            i, L = 0, len(line)
-            while i < L:
-                if col >= w: row += 1; col = 0
-                if row >= h: break
-                n = max(1, min(L - i, w - col))
-                self.put_cells(x + col, y + row, line[i:i + n], style, txt_color, bg_color)
-                col += n; i += n
-        return row + 1 if col > 0 or row == 0 else row
-
-
-
-
 class WrapWriter:
     def __init__(self, buf, x, y, w):
         self.buf, self.x, self.y, self.w = buf, x, y, w
@@ -1790,38 +1626,32 @@ class Region(tuple):
     
     def __repr__(self):
         return f"Region{super().__repr__()}"
-    
-    def split_vertical(self, *ratios: float) -> List['Region']:
-        norm = [r / sum(ratios) for r in ratios]
-        regions = []
-        accum_y = self[1]
-        for ratio in norm:
-            h = int(self[3] * ratio)
-            regions.append(Region(self[0], accum_y, self[2], h))
-            accum_y += h
-        return regions
-    
-    def split_horizontal(self, *ratios: float) -> List['Region']:
-        norm = [r / sum(ratios) for r in ratios]
-        regions = []
-        accum_x = self[0]
-        for ratio in norm:
-            w = int(self[2] * ratio)
-            regions.append(Region(accum_x, self[1], w, self[3]))
-            accum_x += w
-        return regions
-    
-    def grid(self, cols: int, rows: int) -> List['Region']:
-        cell_w = self[2] // cols
-        cell_h = self[3] // rows
-        regions = []
-        for row in range(rows):
-            for col in range(cols):
-                x = self[0] + cell_w * col
-                y = self[1] + cell_h * row
-                regions.append(Region(x, y, cell_w, cell_h))
-        return regions
-    
+
+    x = property(lambda self: self[0])
+    y = property(lambda self: self[1])
+    w = property(lambda self: self[2])
+    h = property(lambda self: self[3])
+
+    def split_top(self, n: int) -> Tuple['Region', 'Region']:
+        """(top n rows, rest)"""
+        x, y, w, h = self
+        return Region(x, y, w, n), Region(x, y + n, w, h - n)
+
+    def split_bottom(self, n: int) -> Tuple['Region', 'Region']:
+        """(rest, bottom n rows)"""
+        x, y, w, h = self
+        return Region(x, y, w, h - n), Region(x, y + h - n, w, n)
+
+    def split_left(self, n: int) -> Tuple['Region', 'Region']:
+        """(left n cols, rest)"""
+        x, y, w, h = self
+        return Region(x, y, n, h), Region(x + n, y, w - n, h)
+
+    def split_right(self, n: int) -> Tuple['Region', 'Region']:
+        """(rest, right n cols)"""
+        x, y, w, h = self
+        return Region(x, y, w - n, h), Region(x + w - n, y, n, h)
+
     def shrink(self, left: int, top: Optional[int] = None, right: Optional[int] = None, bottom: Optional[int] = None) -> 'Region':
         top = top if top is not None else left
         right = right if right is not None else left
@@ -2108,8 +1938,7 @@ def render_list_row(tui, buf, ctx, x, y):
     th = tui.app.theme
     selected = ctx is tui.current
     toks = f" ~{ctx.token_count()//1000}k"
-    spin = "/—\\|"[int(time.time() * 12) % 4]
-    suffix = f" {spin}" if ctx.is_running() else ""
+    suffix = f" {spinner()}" if ctx.is_running() else ""
     if ctx.ui_stack: suffix += " ?"  # needs a human
     elif tui.is_unseen(ctx): suffix += " ●"  # finished while you weren't looking
     if ctx.yolo: suffix += " !"
@@ -2128,25 +1957,26 @@ def render_list_row(tui, buf, ctx, x, y):
 
 @_overridable
 def render_list(tui, buf, inpt, r):
-    x, y, w, h = r
     th = tui.app.theme
-    buf.vline((x + w - 1, y, 1, h), txt_color=tui.divider_color())
+    body, divider = r.split_right(1)
+    body = body.shrink(1, 0, 0, 0)
+    buf.vline(divider, txt_color=tui.divider_color())
 
     ctxs = tui.context_list()
     idx = next((i for i, c in enumerate(ctxs) if c is tui.current), 0)
 
     right, nw = 0, len(str(len(ctxs)))
     for i, ctx in enumerate(ctxs):
-        if i >= h: break
+        if i >= body.h: break
         selected = (ctx is tui.current)
-        row = y + i
+        row = body.y + i
         num = f"{i + 1 if selected else abs(i - idx):>{nw}} "  # relativenumber: `3j` at a glance
         num_color = th.error if selected else th.muted
-        buf.puts(x + 1, row, num, txt_color=num_color, style='bold' if selected else None)
-        right = max(right, tui.app.call("render_list_row", tui, buf, ctx, x + 1 + len(num), row))
+        buf.puts(body.x, row, num, txt_color=num_color, style='bold' if selected else None)
+        right = max(right, tui.app.call("render_list_row", tui, buf, ctx, body.x + len(num), row))
         if selected:
-            buf.fill_bg(x + 1, row, w - 2, 1, th.selection)
-    tui.list_w = max(right - x + 2, 12)  # used next frame
+            buf.fill_bg(body.x, row, body.w, 1, th.selection)
+    tui.list_w = max(right - r.x + 2, 12)  # used next frame
 
 @_overridable
 def render_context_window_bar(tui, buf, ctx, x, y, bar_w):
@@ -2178,29 +2008,27 @@ def render_header(tui, buf, r):
         tui.app.call("render_context_window_bar", tui, buf, ctx, x + len(label) + 2, y, min(w - len(label) - 22, 30))
         return
 
-    buf.puts(x + 1, y, ctx.name, txt_color=th.accent_alt, style='bold')
-    model_x = x + 1 + len(ctx.name) + 2
+    title_r, rest = r.split_top(1)
+    stats_r, divider = rest.split_top(1)
+    title_r, stats_r = title_r.shrink(1, 0), stats_r.shrink(1, 0)
+
+    buf.puts(title_r.x, title_r.y, ctx.name, txt_color=th.accent_alt, style='bold')
+    model_x = title_r.x + len(ctx.name) + 2
     try: via = ctx.get_invoker().__module__.rsplit(".", 1)[-1]
     except RuntimeError: via = "no provider"
     model = ctx.model or ""
-    buf.puts(model_x, y, model, txt_color=th.text)
-    buf.puts(model_x + len(model), y, f"  · {via}", txt_color=th.muted)
-    budget = tui.app.budget
-    cost_str = f"${budget.get_cost():.2f}"
-    limit_str = f" / ${budget.get_limit():.2f}"
-    budget_x = x + w - len(cost_str) - len(limit_str) - 1
-    buf.puts(budget_x, y, cost_str, txt_color=th.error if budget.is_over() else th.success)
-    buf.puts(budget_x + len(cost_str), y, limit_str, txt_color=th.muted)
+    buf.puts(model_x, title_r.y, model, txt_color=th.text)
+    buf.puts(model_x + len(model), title_r.y, f"  · {via}", txt_color=th.muted)
 
     bar_w = min(w - 4, 20)
-    tui.app.call("render_context_window_bar", tui, buf, ctx, x + 1, y + 1, bar_w)
+    tui.app.call("render_context_window_bar", tui, buf, ctx, stats_r.x, stats_r.y, bar_w)
     tools = ctx.get_tools()
     native = sum(isinstance(fn, NativeTool) for fn in tools.values())
     tools_str = f"{len(tools)} tools" + (f" ({native} native)" if native else "")
-    buf.puts(x + w - len(tools_str) - 1, y + 1, tools_str, txt_color=th.muted)
+    buf.puts(stats_r.x + stats_r.w - len(tools_str), stats_r.y, tools_str, txt_color=th.muted)
 
-    buf.hline((x, y + 2, w, 1), txt_color=tui.divider_color())
-    buf.put(x - 1, y + 2, '├', txt_color=tui.divider_color())  # join left panel's divider
+    buf.hline(divider, txt_color=tui.divider_color())
+    buf.put(divider.x - 1, divider.y, '├', txt_color=tui.divider_color())  # join left panel's divider
 
 
 def _one_line(text):
@@ -2309,10 +2137,10 @@ def render_input(tui, buf, inpt, input_r, input_box):
     focused = tui.mode == "insert"
     if ctx.is_running():
         value = input_box(buf, inpt, input_r, txt_color=th.accent if focused else th.muted, cursor=focused)
-        spin = " [" + "/—\\|"[int(time.time() * 5) % 4] + "] "
+        spin = f" [{spinner()}] "
         elapsed = f"{time.time() - ctx.last_invoke_time_start:.1f}s"
         if ctx.pending_message and ctx.llm_output_type:
-            toks = f"~{get_token_estimate(ctx.pending_message.content + ctx.llm_cot, ctx.model)}"
+            toks = f"~{get_token_estimate(ctx.pending_message.content + ctx.llm_cot)}"
             if ctx.llm_result:
                 toks = str(ctx.llm_result.output_tokens)
             label = "thinking..." if ctx.llm_output_type == "cot" else "outputting..."
@@ -2321,19 +2149,19 @@ def render_input(tui, buf, inpt, input_r, input_box):
             label = "invoking..."
             stats = f" ({elapsed}) "
         total_w = len(spin) + len(label) + len(stats)
-        x = input_r[0] + 1
-        y = input_r[1] - 1  # inline in the divider above the input
+        status_r = input_r.move(0, -1).shrink(1, 0)  # inline in the divider above the input
+        x, y = status_r.x, status_r.y
         buf.puts(x, y, spin, txt_color=th.invoking); x += len(spin)
         buf.puts(x, y, label, txt_color=th.accent); x += len(label)
         buf.puts(x, y, stats, txt_color=th.muted)
         if ctx._pending_inputs:
             qtxt = ctx._pending_inputs[0].text.replace('\r', ' ').replace('\n', ' ')
-            max_w = input_r[2] - total_w - 3
+            max_w = status_r.w - total_w - 1
             prefix = " queued: \""
             if len(qtxt) > max_w - len(prefix) - 1:
                 qtxt = qtxt[:max(0, max_w - len(prefix) - 4)] + "..."
             queued = prefix + qtxt + "\" "
-            buf.puts(input_r[0] + input_r[2] - len(queued) - 1, y, queued, txt_color=th.accent_alt)
+            buf.puts(status_r.x + status_r.w - len(queued), y, queued, txt_color=th.accent_alt)
         return value
     return input_box(buf, inpt, input_r, txt_color=th.text if focused else th.muted, cursor=focused)
 
@@ -2441,41 +2269,16 @@ def render_status_line(tui, buf, inpt, r):
     if not rows: return
     kw = max(len(k) for k, _ in rows)
     pw = min(w - 2, max(kw + 3 + len(d) for k, d in rows) + 4)
-    px, py = x + w - pw - 1, y - len(rows) - 2
-    buf.fill((px, py, pw, len(rows) + 2), ' ')
-    buf.rect_line((px, py, pw, len(rows) + 2), txt_color=th.accent)
+    popup = Region(x + w - pw - 1, y - len(rows) - 2, pw, len(rows) + 2)
+    inner = popup.shrink(2, 1)
+    buf.fill(popup, ' ')
+    buf.rect_line(popup, txt_color=th.accent)
     for i, (k, d) in enumerate(rows):
-        buf.puts(px + 2, py + 1 + i, k.ljust(kw), txt_color=th.accent_alt, style='bold')
-        buf.puts(px + 3 + kw, py + 1 + i, _one_line(d)[:pw - kw - 5], txt_color=th.text)
+        buf.puts(inner.x, inner.y + i, k.ljust(kw), txt_color=th.accent_alt, style='bold')
+        buf.puts(inner.x + kw + 1, inner.y + i, _one_line(d)[:inner.w - kw - 1], txt_color=th.text)
 
 
 _ex6_dir = os.path.dirname(os.path.abspath(__file__))
-
-
-_BOOTSTRAP_PLUGIN = '''\
-import ex6
-from _ex6.agents import auto_setup
-
-
-def setup(app: ex6.App):
-    auto_setup(app)
-'''
-
-def bootstrap():
-    """Create _ex6/my_project.py and pyrightconfig.json in cwd (existing files left alone); gitignore the context dump + worktrees."""
-    Path("_ex6").mkdir(exist_ok=True)
-    plugin, pyright, gitignore = Path("_ex6/my_project.py"), Path("pyrightconfig.json"), Path(".gitignore")
-    if not plugin.exists():
-        plugin.write_text(_BOOTSTRAP_PLUGIN)
-
-    if not pyright.exists():
-        pyright.write_text(json.dumps({"extraPaths": [_ex6_dir, os.path.join(_ex6_dir, "_ex6")]}, indent=4))
-
-    for entry in (".EX6_CONTEXT_DUMP.txt", ".ex6.worktrees/"):
-        if gitignore.exists() and entry not in gitignore.read_text(encoding="utf-8").splitlines():
-            with gitignore.open("a", newline="") as f:
-                f.write(f"\n{entry}\n")
-
 
 
 def _load_plugins(app):
@@ -2553,7 +2356,6 @@ class TUI:
     favorite: Optional[Context] = None  # template for new agents (`n`)
     buf: Any = None
     keyls: list = field(default_factory=list)
-    stdout_sink: Any = None
     log_keys: bool = False
     editing: Any = None  # (context, request or None for prompt/command)
 
@@ -2680,7 +2482,6 @@ class TUI:
                 return char
             self.term.getch = getch
         self.buf = ScreenBuffer(self.term.width, self.term.height)
-        self.stdout_sink = _StdoutSink(self.app.debug_print)
 
 
 # --- Normal-mode keymap (agent list focused). Insert mode (input box focused) is for typing. ---
@@ -2691,17 +2492,16 @@ def text_panel(tui, lines):
     """Push a scrollable text panel. ESC to close."""
     scroll = [0]
     def draw(buf, inpt, r):
-        x, y, w, h = r
         th = tui.app.theme
+        inner = r.shrink(2, 1)
         buf.fill(r, ' ')
         buf.rect_line(r, txt_color=th.accent)
         if inpt.consume('KEY_UP') and scroll[0] > 0: scroll[0] -= 1
         if inpt.consume('KEY_DOWN'): scroll[0] += 1
-        visible = h - 2
-        max_scroll = max(0, len(lines) - visible)
+        max_scroll = max(0, len(lines) - inner.h)
         if scroll[0] > max_scroll: scroll[0] = max_scroll
-        for i, line in enumerate(lines[scroll[0]:scroll[0] + visible]):
-            buf.puts(x + 2, y + 1 + i, line[:w - 4], txt_color=th.text)
+        for i, line in enumerate(lines[scroll[0]:scroll[0] + inner.h]):
+            buf.puts(inner.x, inner.y + i, line[:inner.w], txt_color=th.text)
     tui.ui_panel_stack.append(draw)
 
 
@@ -2961,34 +2761,34 @@ def help_lines(app):
         name = "".join(toks).replace(" ", "<space>")
         lines.append(f"  {name:<10} {(fn.__doc__ or '').strip()}")
     lines += ["", "Commands  (/ in normal mode, or type /name in the input)", ""]
-    for name, (fn, spec) in sorted(app.iter_commands()):
+    for name, (fn, spec) in sorted(app.commands.items()):
         args = " ".join(f"<{a}>" for a, _, _ in spec)
         lines.append(f"  /{name} {args}".ljust(24) + " ".join((fn.__doc__ or "").split()))
     return lines
 
 
-def _input_layout(input_box, x, w, pad, main_h, screen_w, focused):
-    """Returns (input_r, box_r): full-width bordered editor when focused, compact otherwise."""
+def _input_layout(input_box, main_r, right_r, pad, focused):
+    """Returns (input_r, box_r), above the footer row: full-width bordered editor when focused, compact otherwise."""
     if focused:
-        input_h = max(3, min(input_box.get_height(screen_w - 4), main_h // 3))
-        box_r = Region(0, main_h - 3 - input_h, screen_w, input_h + 2)
+        input_h = max(3, min(input_box.get_height(main_r.w - 4), main_r.h // 3))
+        box_r = main_r.split_bottom(1)[0].split_bottom(input_h + 2)[1]
         return box_r.shrink(2, 1), box_r
-    input_h = max(1, min(input_box.get_height(w - 2 * pad), main_h // 3))
-    return Region(x + pad, main_h - 1 - input_h, w - 2 * pad, input_h), None
+    input_h = max(1, min(input_box.get_height(right_r.w - 2 * pad), main_r.h // 3))
+    return right_r.split_bottom(1)[0].split_bottom(input_h)[1].shrink(pad, 0), None
 
 
-def _draw_input_frame(ctx, buf, box_r, x, w, div_y):
-    """Big box: border + agent name. Compact: divider above the input. x > 0: join the list's divider."""
+def _draw_input_frame(ctx, buf, box_r, divider):
+    """Big box: border + agent name. Compact: divider above the input. divider.x > 0: join the list's divider."""
     th = ctx.app.theme
     color = th.mode_insert if box_r else th.muted
     if box_r:
         if ctx.is_running(): color = th.invoking
         buf.rect_line(box_r, txt_color=color)
-        buf.puts(2, box_r[1] + box_r[3] - 1, f" {ctx.name} ", txt_color=th.accent_alt, style='bold')
-        if x: buf.put(x - 1, div_y, '┴', txt_color=color)
+        buf.puts(box_r.x + 2, box_r.y + box_r.h - 1, f" {ctx.name} ", txt_color=th.accent_alt, style='bold')
+        if divider.x: buf.put(divider.x - 1, divider.y, '┴', txt_color=color)
     else:
-        buf.hline((x, div_y, w, 1), txt_color=color)
-        if x: buf.put(x - 1, div_y, '├', txt_color=color)
+        buf.hline(divider, txt_color=color)
+        if divider.x: buf.put(divider.x - 1, divider.y, '├', txt_color=color)
 
 
 def _poll_keys(tui):
@@ -3047,7 +2847,6 @@ def _draw_chrome(tui, buf, inpt, transcript_r, transcript_inpt, blanks, list_r, 
 
 def _tui_loop(tui: TUI):
     term = tui.term
-    sys.stdout, sys.stderr = tui.stdout_sink, tui.stdout_sink
     faulthandler.dump_traceback_later(HANG_DUMP_SECONDS, file=tui.app.hang_log)
     if tui.app.fatal_error:
         raise RuntimeError(f"FATAL: {tui.app.fatal_error}")
@@ -3091,15 +2890,15 @@ def _tui_loop(tui: TUI):
     ctx.last_seen = time.time()
     request = tui.request()
 
-    main_h = term.height - 1  # last row: status line
     left_w = 0 if ctx._zoom else min(tui.list_w, term.width - 12)
     pad = 0 if ctx._zoom else 1
-    x, w = left_w, term.width - left_w
     top = 0 if ctx._zoom else 1  # blank row above the list
     header_h = 1 if ctx._zoom else 3
-    header_r = Region(x, top, w, header_h)
-    header_blank = Region(x, 0, w, top + header_h)
-    panel_r = Region(x, top + header_h, w, main_h - top - header_h)
+    main_r, status_r = Region(0, 0, term.width, term.height).split_bottom(1)
+    list_r, right_r = main_r.split_left(left_w)
+    list_r = list_r.shrink(0, top, 0, 0) if left_w else None
+    header_blank, panel_r = right_r.split_top(top + header_h)
+    header_r = header_blank.shrink(0, top, 0, 0)
 
     if request and tui.mode == "insert" and not tui.ui_panel_stack:
         _feed_request_editor(tui, inpt, request, panel_r)
@@ -3109,21 +2908,21 @@ def _tui_loop(tui: TUI):
     focus_inpt = inpt if focused else InputPass([])  # unfocused: read-only
     if request:
         tui.transcript_r = panel_r
-        panel_top = request.panel.top(panel_r, focused) if hasattr(request.panel, "top") else panel_r[1]
-        transcript_r = Region(x + pad, panel_r[1], w - pad, max(0, panel_top - panel_r[1]))
-        list_r = Region(0, top, left_w, main_h - top) if left_w else None
+        panel_top = request.panel.top(panel_r, focused) if hasattr(request.panel, "top") else panel_r.y
+        transcript_r = panel_r.split_top(panel_top - panel_r.y)[0].shrink(pad, 0, 0, 0)
         _draw_chrome(tui, buf, inpt, transcript_r, InputPass([]), [header_blank], list_r, header_r)
         request.panel.draw(buf, panel_r, focused)
     else:
         input_box = ctx.get_input_box()
-        input_r, box_r = _input_layout(input_box, x, w, pad, main_h, term.width, tui.mode == "insert")
-        bx, bw = (0, term.width) if box_r else (x, w)
-        footer_r = Region(bx, main_h - 1, bw, 1)
-        div_y = input_r[1] - 1
-        transcript_r = tui.transcript_r = Region(x + pad, top + header_h, w - pad, max(0, div_y - top - header_h))
-        list_r = Region(0, top, left_w, (div_y if box_r else main_h) - top) if left_w else None
-        _draw_chrome(tui, buf, inpt, transcript_r, focus_inpt, [header_blank, Region(bx, div_y, bw, main_h - div_y)], list_r, header_r)
-        _draw_input_frame(ctx, buf, box_r, x, w, div_y)
+        input_r, box_r = _input_layout(input_box, main_r, right_r, pad, tui.mode == "insert")
+        div_y = input_r.y - 1
+        frame_r = main_r if box_r else right_r  # input + footer area
+        bottom_blank = frame_r.split_top(div_y)[1]
+        footer_r = frame_r.split_bottom(1)[1]
+        transcript_r = tui.transcript_r = panel_r.split_top(div_y - panel_r.y)[0].shrink(pad, 0, 0, 0)
+        if list_r and box_r: list_r = list_r.split_top(div_y - list_r.y)[0]
+        _draw_chrome(tui, buf, inpt, transcript_r, focus_inpt, [header_blank, bottom_blank], list_r, header_r)
+        _draw_input_frame(ctx, buf, box_r, Region(right_r.x, div_y, right_r.w, 1))
         if tui.app.call("render_input", tui, buf, focus_inpt, input_r, input_box) and tui.mode == "insert":
             tui.leave_editor()
         elif focused:  # the box stops at Esc (typed or remapped)
@@ -3132,10 +2931,10 @@ def _tui_loop(tui: TUI):
                 tui.keyls[:0] = rest  # runs in NORMAL next frame
                 tui.leave_editor()
         render_footer_and_commands(tui, buf, footer_r, ctx)
-    tui.app.call("render_status_line", tui, buf, inpt, Region(0, main_h, term.width, 1))
+    tui.app.call("render_status_line", tui, buf, inpt, status_r)
 
     if tui.ui_panel_stack:
-        tui.ui_panel_stack[-1](buf, inpt, Region(3, 2, buf.w - 6, buf.h - 4))
+        tui.ui_panel_stack[-1](buf, inpt, Region(0, 0, buf.w, buf.h).shrink(3, 2))
     else:  # leftover keys: bare ex6 stays usable
         page = max(1, tui.transcript_r[3] // 2)
         if inpt.consume('KEY_PGUP'): ctx._scroll_up += page
@@ -3150,10 +2949,11 @@ def _tui_loop(tui: TUI):
 
 def _run_tui_loop(tui: TUI, real_stdout, real_stderr):
     term = tui.term
-
+    sink = _StdoutSink(tui.app.debug_print)
     try:
         with term.cbreak(), term.hidden_cursor(), term.fullscreen(), term.bracketed_paste():
             while True:
+                sys.stdout, sys.stderr = sink, sink
                 _tui_loop(tui)
     except Exception:
         import traceback

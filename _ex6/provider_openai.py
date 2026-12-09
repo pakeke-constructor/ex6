@@ -332,7 +332,6 @@ def invoke_openai(ctx: ex6.Context):
     if tool_calls:
         finish_reason = "tool_calls"
 
-    ctx.app.budget.add_cost(0)  # subscription — no API charge
     result = ex6.LLMResult(input_tokens, output_tokens, tool_calls, finish_reason, cost=0, native_calls=native_calls,
                            cached_tokens=cached_tokens, raw_usage=raw_usage)
     ctx.app.debug_print(f"[codex] result: in={input_tokens} out={output_tokens} cached={cached_tokens} tools={len(tool_calls)} native={len(native_calls)}")

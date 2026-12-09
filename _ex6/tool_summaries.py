@@ -11,9 +11,8 @@ import threading
 import time
 from collections import Counter
 import ex6
-from _ex6.models import M
 
-SUMMARY_MODEL = M.GPT_6_LUNA.id
+SUMMARY_MODEL = "openai/gpt-6-luna"
 SHELL_TOOLS = ("bash", "powershell")
 PROMPT = """
 Summarize what the shell command does in 2-5 lowercase words, starting with an -ing verb.

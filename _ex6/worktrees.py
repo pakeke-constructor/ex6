@@ -43,6 +43,8 @@ def add(name, base, branch=None):
     path = root / ".ex6.worktrees" / name
     if path.is_dir():
         return path
+    path.parent.mkdir(exist_ok=True)
+    (path.parent / ".gitignore").write_text("*\n")  # keep worktrees out of the main checkout's git status
     args = ["-b", branch] if branch else []
     Repo(root).git.worktree("add", *args, str(path), base)
     for f in WORKTREE_COPY:

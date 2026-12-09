@@ -8,8 +8,36 @@ import openai
 import os
 import base64
 import copy
-from _ex6.models import M, ModelInfo
+import threading
+from datetime import date
 from _ex6.provider_util import log_invoke
+
+
+DAILY_LIMIT = 25.0  # $ per day across all ex6 processes; None = no limit
+_spend_lock = threading.Lock()
+
+
+def spent_today() -> float:
+    try:
+        data = json.loads((ex6.get_folder("provider_openrouter") / "spend.json").read_text())
+    except (OSError, ValueError):
+        return 0.0
+    return data["cost"] if data.get("date") == str(date.today()) else 0.0
+
+
+def _add_spend(cost: float):
+    path = ex6.get_folder("provider_openrouter") / "spend.json"
+    with _spend_lock:
+        data = {"date": str(date.today()), "cost": spent_today() + cost}
+        path.with_suffix(".tmp").write_text(json.dumps(data))
+        os.replace(path.with_suffix(".tmp"), path)
+
+
+@ex6.command
+def usage(tui):
+    """Show today's OpenRouter spending."""
+    limit = "no limit" if DAILY_LIMIT is None else f"${DAILY_LIMIT:.2f}"
+    ex6.text_panel(tui, [f"OpenRouter today: ${spent_today():.4f} / {limit}"])
 
 
 _audio_models = None
@@ -102,8 +130,9 @@ def invoke_openrouter(ctx: ex6.Context):
 
     tools = ctx.get_tool_schemas() or None
 
-    if ctx.app.budget.is_over():
-        result = ex6.LLMResult(error=f"daily budget exceeded (${ctx.app.budget.get_cost():.2f}/${ctx.app.budget.get_limit():.2f})")
+    spent = spent_today()
+    if DAILY_LIMIT is not None and spent >= DAILY_LIMIT:
+        result = ex6.LLMResult(error=f"daily OpenRouter limit exceeded (${spent:.2f}/${DAILY_LIMIT:.2f})")
         log_invoke(ctx, "openrouter", messages, tools, result)
         yield result
         return
@@ -235,17 +264,10 @@ def invoke_openrouter(ctx: ex6.Context):
             error = f"malformed tool args for {tc['name']}: not an object: {tc['args']!r}"
         tool_calls.append(tc)
 
-    # Use provider-reported cost if available, otherwise estimate
-    if provider_cost is not None:
-        cost = provider_cost
-    else:
-        info = M.get(ctx.model.split(":")[0])  # strip ":online" web-search suffix
-        if info is None:
-            raise ValueError(f"no pricing for model '{ctx.model}' — add it to M in models.py")
-        uncached_input = input_tokens - cached_tokens - cache_write_tokens
-        cost = (uncached_input * info.input + cached_tokens * info.cache_read
-                + cache_write_tokens * info.cache_write + output_tokens * info.output) / 1_000_000
-    ctx.app.budget.add_cost(cost)
+    cost = provider_cost or 0
+    if provider_cost is None:
+        ctx.app.debug_print(f"[invoke] no provider-reported cost for {ctx.model}, counting $0")
+    _add_spend(cost)
 
     if error:
         tool_calls = []

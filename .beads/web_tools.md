@@ -152,7 +152,7 @@ Mostly from CDP/Chrome/model knowledge, NOT yet verified live. Items marked (!) 
 - JS escape hatch with REPL semantics (`Runtime.evaluate{awaitPromise:true,returnByValue:true,replMode:true}` gives top-level await and last-expression return for free).
 
 ## Specialist mini-agents (use them!)
-`M.GPT_LUNA_LATEST` (gpt-6-luna: $0.1/$0.5 per M, 1M ctx) is near-free, and goes through the ChatGPT subscription (codex backend), which is ~99% unused. Web pages are exactly the large, low-value token clumps a cheap model should eat before the main agent sees them.
+`models.LUNA_LATEST` (gpt-6-luna: $0.1/$0.5 per M, 1M ctx) is near-free, and goes through the ChatGPT subscription (codex backend), which is ~99% unused. Web pages are exactly the large, low-value token clumps a cheap model should eat before the main agent sees them.
 Existing precedent: `tool_summaries.py` (SUMMARY_MODEL = luna) and `_llm_one_shot` in `commands.py` (/cm). Reuse that one-shot pattern; don't build a framework.
 
 Ideas, roughly by payoff:

@@ -29,15 +29,14 @@ from unittest.mock import patch
 
 import ex6
 from _ex6 import provider_openrouter, provider_anthropic, provider_openai
-from _ex6.models import M
 
 PROVIDERS = {
     # max_overhead: input tokens of a near-empty prompt; catches backends silently injecting context.
-    "anthropic": dict(model=M.HAIKU_45.id, invoker=provider_anthropic.invoke_anthropic, usage=("anthropic:usage", "utilization"),
+    "anthropic": dict(model="anthropic/claude-haiku-4.5", invoker=provider_anthropic.invoke_anthropic, usage=("anthropic:usage", "utilization"),
                       min_ratio=0.8, max_overhead=2000),
-    "openai": dict(model=M.GPT_LUNA_LATEST.id, invoker=provider_openai.invoke_openai, usage=("openai:usage", "percent"),
+    "openai": dict(model="openai/gpt-6-luna", invoker=provider_openai.invoke_openai, usage=("openai:usage", "percent"),
                    min_ratio=0.5, max_overhead=500),
-    "openrouter": dict(model=M.HAIKU_45.id, invoker=provider_openrouter.invoke_openrouter, usage=None,
+    "openrouter": dict(model="anthropic/claude-haiku-4.5", invoker=provider_openrouter.invoke_openrouter, usage=None,
                        min_ratio=0.8, max_overhead=500),
 }
 CANARIES = ["invalid output", "unexpected control request", "stalled", "exception", "diverged", "malformed", "failed:"]

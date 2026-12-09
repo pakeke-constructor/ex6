@@ -14,6 +14,15 @@ Every tool is explicit. EVERYTHING, every piece of control flow -> explicit.
 
 
 
+OKAY: I want to properly "release" ex6 as a real harness.
+the trouble is that a lot of parts are a bit hacky.
+I want to tidy up ex6 a bit; formalize stuff (eg remove hardcoded `models` plugin) and remove any personal-level stuff.
+Do a spike of this, don't write code, and get back to me.
+
+- (Remove my opinionated plugins from _ex6 repo? Only ones that are needed are provider_anthropic and openai)
+
+
+
 
 I have a radical idea that I want to try.
 

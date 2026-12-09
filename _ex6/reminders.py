@@ -1,5 +1,6 @@
 import ex6
 from ex6 import Context
+from _ex6.tools import changed_files
 
 import os
 import time
@@ -64,7 +65,7 @@ def files_changed_reminder(max_files: int = 10):
         if not msgs or msgs[-1].role != "tool": return
         seen = ctx.data_volatile.setdefault("reminders:files_changed_seen", {})
         items = []
-        for p, old, new in ctx.changed_files():
+        for p, old, new in changed_files(ctx):
             if seen.get(p) == hash(new): continue
             seen[p] = hash(new)
             try:

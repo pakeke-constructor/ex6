@@ -38,7 +38,7 @@ def edit_scratch_memory(ctx: ex6.Context, search: str, replace: str, write_clear
         new = content.replace(original, replace, 1)
     else:
         new = content.rstrip("\n") + "\n" + replace if content.strip() else replace
-    tokens = ex6.get_token_estimate(new, ctx.model)
+    tokens = ex6.get_token_estimate(new)
     if tokens > MAX_TOKENS:
         raise ValueError(f"scratch_memory would be {tokens} tokens (cap {MAX_TOKENS}). Condense or remove notes first.")
     with open(_path(ctx), "w", encoding="utf-8") as f:

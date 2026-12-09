@@ -47,7 +47,6 @@ import locale
 import tempfile
 import uuid
 from PIL import Image, ImageOps, UnidentifiedImageError
-from _ex6.models import M
 from ex6 import Context, Message
 from typing import Optional
 
@@ -82,6 +81,44 @@ def _get_file_lock(ctx, path):
     locks = ctx.app.plugin_data.setdefault("tools:file_locks", {})
     key = os.path.normcase(os.path.normpath(os.path.abspath(path)))
     return locks.setdefault(key, threading.Lock())
+
+def mark_file_read(ctx, path, read_line_numbers=None):
+    p = ctx.resolve(path)
+    with open(p, "rb") as f:
+        data = f.read()
+    ctx.data_volatile.setdefault("tools:read_snapshots", {})[p] = data
+    if read_line_numbers is not None:
+        lines = data.decode().splitlines()
+        line_snaps = ctx.data_volatile.setdefault("tools:line_snapshots", {})
+        line_snaps.setdefault(p, {}).update({n: lines[n-1] for n in read_line_numbers})
+
+def get_line_snapshot(ctx, path):
+    return ctx.data_volatile.get("tools:line_snapshots", {}).get(ctx.resolve(path), {})
+
+def read_snapshot(ctx, path) -> bytes | None:
+    """File contents as of ctx's last read/write, or None if unseen."""
+    return ctx.data_volatile.get("tools:read_snapshots", {}).get(ctx.resolve(path))
+
+def file_changed_since_read(ctx, path):
+    """True if ctx read/wrote the file and it has changed since. Unseen files: False."""
+    old = read_snapshot(ctx, path)
+    if old is None:
+        return False
+    with open(ctx.resolve(path), "rb") as f:
+        return old != f.read()
+
+def changed_files(ctx) -> list[tuple[str, bytes, bytes | None]]:
+    """(path, contents at last read/write, current contents or None if deleted) for every seen file that changed since."""
+    out = []
+    for p, old in list(ctx.data_volatile.get("tools:read_snapshots", {}).items()):
+        try:
+            with open(p, "rb") as f:
+                new = f.read()
+        except FileNotFoundError:
+            new = None
+        if new != old:
+            out.append((p, old, new))
+    return out
 
 def _read_text(p):
     """Read utf-8 text with line endings untouched. Returns (text with \\n endings, original newline)."""
@@ -118,7 +155,7 @@ def _check_secret(path):
         raise ValueError(f"Refused: '{path}' may contain secrets.")
 
 def _check_stale(ctx, path):
-    if ctx.file_changed_since_read(path):
+    if file_changed_since_read(ctx, path):
         raise ValueError(f"'{path}' changed since you last read/wrote it (bash, user or another agent). Re-read it (read_file since_last_read=True shows just the diff).")
 
 
@@ -392,7 +429,7 @@ def write_file(ctx: ex6.Context, file: str, content: str) -> str:
         d = os.path.dirname(p)
         if d: os.makedirs(d, exist_ok=True)
         _write_text(p, content, newline)
-        ctx.mark_file_read(file)
+        mark_file_read(ctx, file)
         return f"Wrote {len(content)} chars to {file}"
 
 
@@ -505,8 +542,8 @@ def patch_file(ctx: ex6.Context, file: str, patch: str) -> str:
             raise ValueError(f"User denied your patch_file request, with reason: {denial}")
         with open(p, "w", encoding="utf-8", newline="") as f:
             f.write(updated)
-        ctx.mark_file_read(file)
-        ctx.get_line_snapshot(file).clear()
+        mark_file_read(ctx, file)
+        get_line_snapshot(ctx, file).clear()
         return f"Patched {file}"
 
 
@@ -579,7 +616,7 @@ def edit_file(ctx: ex6.Context, file: str, search: str, replace: str) -> str:
         denial = _approve(ctx, "edit_file", {"file": file, "search": search, "replace": replace}, f"Edit file: {file}", lines=_make_diff(original, replace), filename=file)
         if denial: raise ValueError(f"User denied your edit_file request, with reason: {denial}")
         _write_text(p, content.replace(original, replace, 1), newline)
-        ctx.mark_file_read(file)
+        mark_file_read(ctx, file)
         return f"Updated {file}" + (f" ({note})" if note else "")
 
 
@@ -628,7 +665,7 @@ def edit_file_lines(ctx: ex6.Context, file: str, start: int, end: int, content: 
         lines = io.StringIO(text, newline="\n").readlines()
 
         # snapshot check
-        snapshot = ctx.get_line_snapshot(file)
+        snapshot = get_line_snapshot(ctx, file)
         def assert_line(L):
             actual = lines[L - 1].rstrip('\n') if L <= len(lines) else ""
             if actual == "":
@@ -662,8 +699,8 @@ def edit_file_lines(ctx: ex6.Context, file: str, start: int, end: int, content: 
         denial = _approve(ctx, "edit_file_lines", {"file": file, "start": start, "end": end, "content": content}, f"Edit file: {file} (lines {start}-{end})", lines=diff, filename=file)
         if denial: raise ValueError(f"The user denied your edit request, with reason: {denial}")
         _write_text(p, new_text, newline)
-        ctx.mark_file_read(file)
-        snapshot = ctx.get_line_snapshot(file)
+        mark_file_read(ctx, file)
+        snapshot = get_line_snapshot(ctx, file)
         for line_no in list(snapshot):
             if line_no > start:
                 del snapshot[line_no]
@@ -1101,7 +1138,7 @@ def read_file(ctx: ex6.Context, path: str, lines: Optional[tuple[int,int]] = Non
         if "\x00" in content:
             raise ValueError(f"'{path}' is a binary file and cannot be read as text.")
         all_lines = content.splitlines(keepends=True)
-        old = ctx.read_snapshot(path)
+        old = read_snapshot(ctx, path)
         if since_last_read and old is not None:
             if old == data:
                 return f"{path} is unchanged since your last read."
@@ -1109,19 +1146,19 @@ def read_file(ctx: ex6.Context, path: str, lines: Optional[tuple[int,int]] = Non
             max_output = ctx.max_tool_output if ctx.max_tool_output is not None else ctx.app.max_tool_output
             if len(diff) > max_output:
                 raise ValueError("Diff is too big! Read the file normally.")
-            ctx.mark_file_read(path)
-            ctx.get_line_snapshot(path).clear() # line numbers may have shifted
+            mark_file_read(ctx, path)
+            get_line_snapshot(ctx, path).clear() # line numbers may have shifted
             return diff
         if lines:
             start, end = lines
             end = min(end, len(all_lines)) # end-line can't go beyond file
             selected = all_lines[start-1:end]
-            ctx.mark_file_read(path, list(range(start, end + 1)))
+            mark_file_read(ctx, path, list(range(start, end + 1)))
             return _add_line_numbers("".join(selected), start=start)
         max_output = ctx.max_tool_output if ctx.max_tool_output is not None else ctx.app.max_tool_output
         if len(content) > max_output:
             raise ValueError("File is too big!")
-        ctx.mark_file_read(path, list(range(1, len(all_lines) + 1)))
+        mark_file_read(ctx, path, list(range(1, len(all_lines) + 1)))
     normalized = content.replace("\r\n", "\n").strip()
     for m in ctx.get_messages():
         if m.role == "system" and normalized and m.get_msg(ctx).strip() == normalized:
@@ -1145,20 +1182,20 @@ def read_headers(ctx: ex6.Context, file: str, line_numbers: bool = True) -> str:
         with open(p, 'rb') as f:
             source = f.read()
         result, line_nos = _read_headers_gd(source, line_numbers)
-        ctx.mark_file_read(file, line_nos)
+        mark_file_read(ctx, file, line_nos)
         return result
     tree, source, mod_name = _parse_file(p)
     if mod_name == 'tree_sitter_lua':
         result, sig_line_nos = _read_headers_lua(tree, source, line_numbers)
-        ctx.mark_file_read(file, sig_line_nos)
+        mark_file_read(ctx, file, sig_line_nos)
         return result
     if mod_name == 'tree_sitter_go':
         result, sig_line_nos = _read_headers_go(tree, source, line_numbers)
-        ctx.mark_file_read(file, sig_line_nos)
+        mark_file_read(ctx, file, sig_line_nos)
         return result
     if mod_name == 'tree_sitter_solidity':
         result, sig_line_nos = _read_headers_solidity(tree, source, line_numbers)
-        ctx.mark_file_read(file, sig_line_nos)
+        mark_file_read(ctx, file, sig_line_nos)
         return result
     def_types = DEFINITION_TYPES.get(mod_name, [])
     out = []
@@ -1201,7 +1238,7 @@ def read_headers(ctx: ex6.Context, file: str, line_numbers: bool = True) -> str:
                 collect(child, indent)
 
     collect(tree.root_node)
-    ctx.mark_file_read(file, sig_line_nos)
+    mark_file_read(ctx, file, sig_line_nos)
     return "\n".join(out) if out else "No classes/functions found."
 
 
@@ -1227,9 +1264,9 @@ def _read_body_godot(ctx, file, name, line_numbers):
         if line_numbers:
             s = max(start_line - 1, 1)
             e = min(end_idx + 1, len(all_lines))
-            ctx.mark_file_read(file, list(range(s, e + 1)))
+            mark_file_read(ctx, file, list(range(s, e + 1)))
             return _add_line_numbers("\n".join(all_lines[s-1:e]), s)
-        ctx.mark_file_read(file, list(range(start_line, end_idx + 1)))
+        mark_file_read(ctx, file, list(range(start_line, end_idx + 1)))
         return text
 
     raise ValueError(f"'{name}' not found in {file}")
@@ -1294,10 +1331,10 @@ def read_body(ctx: ex6.Context, file: str, name: str, line_numbers: bool = True)
         all_lines = source.decode().splitlines()
         s = max(start_line - 1, 1)
         e = min(end_line + 1, len(all_lines))
-        ctx.mark_file_read(file, list(range(s, e + 1)))
+        mark_file_read(ctx, file, list(range(s, e + 1)))
         chunk = "\n".join(all_lines[s-1:e])
         return _add_line_numbers(chunk, s)
-    ctx.mark_file_read(file, list(range(start_line, end_line + 1)))
+    mark_file_read(ctx, file, list(range(start_line, end_line + 1)))
     return text
 
 
@@ -1948,7 +1985,7 @@ def subagent(ctx: ex6.Context, msg: str, fork: bool = True) -> ex6.Operation:
     return ex6.Operation(cancel=cancel, poll=poll)
 
 
-EXPLORE_MODEL = M.GEMINI3_FLASH.id
+EXPLORE_MODEL = "google/gemini-3-flash-preview"
 
 EXPLORE_SYSTEM_PROMPT = Message(role="system", overview="explore-system", content="""\
 You are a fast, read-only exploration agent. Your output is given to another agent - plain text only, no markdown headers, no tables, no emojis.

@@ -27,8 +27,8 @@ def _write(ctx, name, args, text):
         "error": text.startswith("ERROR:"),
         "preview": " ".join(text[:200].split())[:80],
         "bytes": len(text.encode()),
-        "args_tokens": ex6.get_token_estimate(json.dumps(args, default=str), ctx.model),
-        "result_tokens": ex6.get_token_estimate(text, ctx.model),
+        "args_tokens": ex6.get_token_estimate(json.dumps(args, default=str)),
+        "result_tokens": ex6.get_token_estimate(text),
     }
     path = ex6.get_folder("toolstats") / time.strftime("%Y-%m.jsonl")
     with _lock, open(path, "a", encoding="utf-8") as f:

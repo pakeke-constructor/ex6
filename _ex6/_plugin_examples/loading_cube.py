@@ -49,7 +49,7 @@ def draw_cube(buf, cx, cy, size, t, bg='black'):
 
 @ex6.override
 def render_transcript(tui, buf, inpt, r):
-    tui.app.get_implementation('render_transcript', default=True)(tui, buf, inpt, r)
+    ex6.render_transcript(tui, buf, inpt, r)  # the default
     ctx = tui.current
     if not ctx.is_running():
         return

@@ -1,7 +1,7 @@
 
 import ex6
 import time
-from _ex6.models import M
+from _ex6 import models
 
 
 WEBSEARCH_SYSTEM_PROMPT = ex6.Message(role="system", content="""\
@@ -22,7 +22,7 @@ def websearch_agent(ctx: ex6.Context, question: str) -> str:
     """Spawn a websearch subagent to research a question. Returns a concise answer.
     Uses OpenRouter native web search. Use when you need up-to-date info from the web."""
     sub_name = f"websearch_{time.time_ns()}"
-    sub = ex6.Context(ctx.app, sub_name, model=M.GEMINI_LATEST.id + ":online",
+    sub = ex6.Context(ctx.app, sub_name, model=models.GEMINI_LATEST + ":online",
                       messages=[WEBSEARCH_SYSTEM_PROMPT], reasoning="none")
     sub.parent = ctx.name
     tui = ctx.app.tui
