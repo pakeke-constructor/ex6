@@ -1627,7 +1627,7 @@ def _env_content(ctx):
         branch = subprocess.check_output(["git", "branch", "--show-current"], text=True, stderr=subprocess.DEVNULL, cwd=cwd).strip()
     except Exception:
         branch = "unknown"
-    return f"<environment>\n- cwd: {cwd}\n- platform: {plat}\n- date: {now}\n- git branch: {branch}\n- .ex6/workspace/** is a scratch dir; it can be used for temporary smoke tests, logs, images, and anything else. Other agents might be using it too.\n</environment>"
+    return f"<environment>\n- cwd: {cwd}\n- platform: {plat}\n- date: {now}\n- git branch: {branch}\n</environment>"
 
 ENV_PROMPT = ex6.Message(role="system", content=_env_content, overview="env")
 

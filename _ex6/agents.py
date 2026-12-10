@@ -46,6 +46,10 @@ ALWAYS check changes afterwards. (Check git diff and/or run tests)
 
 """ + BD_PROMPT + """
 
+<workspace>
+`.ex6/workspace/**` is a scratch dir; it can be used for temporary smoke tests, logs, images, and anything else. Other agents might be using it too.
+</workspace>
+
 <subagents>
 Subagents are delegation tools for self-contained, focused subtasks. Default to doing work yourself.
 
