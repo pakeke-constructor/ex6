@@ -205,7 +205,7 @@ def setup_ex6_specialist(app):
 
 
 
-def auto_setup(app: ex6.App, extra_tools:Optional[list]=None):
+def add_default_agents(app: ex6.App, extra_tools:Optional[list]=None):
     extra_tools = extra_tools or []
     messages = [
         MAIN_SYSTEM_PROMPT
@@ -244,5 +244,5 @@ def custom_setup(app: ex6.App, messages: list):
 
 def setup(app):
     if os.getcwd() == os.path.dirname(os.path.abspath(ex6.__file__)):
-        auto_setup(app)
+        add_default_agents(app)
 

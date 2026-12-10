@@ -86,22 +86,27 @@ python -c "import sys, os; sys.path.insert(0, os.path.expanduser('~/.ex6')); imp
 ```
 
 This creates:
-- `_ex6/my_project.py`: two agents, `OPUS` (anthropic/ via Claude Code) and `SOL` (openai/ via Codex).
+- `_ex6/my_project.py`: calls `add_default_agents(app)` (`_ex6/agents.py`): OPUS, ASTRA, SOL, SONNET, TERRA, LUNA (anthropic/ via Claude Code, openai/ via Codex) plus `ex6a`.
 - `pyrightconfig.json`: lets editors resolve `import ex6`.
 
 Existing files are left alone. (Running `ex6` in a folder with no agents offers the same setup.)
 
 Edit `_ex6/my_project.py` to match the backends from step 5:
-- Only one subscription: delete the other preset from `[OPUS, SOL]`.
-- OpenRouter only: use OpenRouter model ids and route them explicitly, for example:
+- Only one subscription, or OpenRouter only: replace `add_default_agents(app)` with explicit contexts, for example:
 
 ```python
+from ex6 import Context
+from _ex6.agents import MAIN_SYSTEM_PROMPT, MAIN_TOOLS, OPUS
+from _ex6.tools import ENV_PROMPT, AGENTS_MD
 from _ex6.provider_openrouter import invoke_openrouter
+
+messages = [MAIN_SYSTEM_PROMPT.with_tools(MAIN_TOOLS), ENV_PROMPT, AGENTS_MD]
+app.tui.add_context(Context(app, **OPUS, messages=messages))  # Claude Code subscription
 app.tui.add_context(Context(app, "main", model="anthropic/claude-sonnet-4.5", reasoning="high",
-                            messages=messages, invoke_llm=invoke_openrouter))
+                            messages=messages, invoke_llm=invoke_openrouter))  # OpenRouter
 ```
 
-The starter's `AGENTS_MD` message includes the project's `AGENTS.md` in context, if the project has one.
+`AGENTS_MD` includes the project's `AGENTS.md` in context, if the project has one.
 
 ## 7. Verify (headless)
 
