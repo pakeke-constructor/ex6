@@ -33,8 +33,9 @@ Plugins give absolute control over everything, from orchestration to tools.
 - Where ex6 stores files:
   - Machine-wide data goes in `ex6.get_folder(owner)`, which is `%APPDATA%/ex6/<owner>` on Windows.
   - Per-project data goes in `ex6.project_folder(owner)`, which is `.ex6/<owner>` inside the project.
-  - A project's `.ex6/` folder holds `worktrees/`, `history/` and `workspace/`. Agents use `workspace/` for scratch files.
-  - `workspace.sweep_workspace(app)` deletes workspace files that haven't been touched for 3 days.
+  - A project's `.ex6/` folder holds `worktrees/`, `history/` and `workspace/`.
+  - `.ex6/workspace/**` is a scratch dir; it can be used for temporary smoke tests, logs, images, and anything else. Other agents might be using it too.
+  - `workspace.sweep_workspace(app)` deletes files in `.ex6/workspace/` that haven't been touched for 3 days.
   - `.ex6/` has its own `.gitignore`, so projects don't need to ignore it. glob and search skip it.
 
 # ex6.py Classes:
