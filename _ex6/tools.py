@@ -99,14 +99,6 @@ def read_snapshot(ctx, path) -> bytes | None:
     """File contents as of ctx's last read/write, or None if unseen."""
     return ctx.data_volatile.get("tools:read_snapshots", {}).get(ctx.resolve(path))
 
-def file_changed_since_read(ctx, path):
-    """True if ctx read/wrote the file and it has changed since. Unseen files: False."""
-    old = read_snapshot(ctx, path)
-    if old is None:
-        return False
-    with open(ctx.resolve(path), "rb") as f:
-        return old != f.read()
-
 def changed_files(ctx) -> list[tuple[str, bytes, bytes | None]]:
     """(path, contents at last read/write, current contents or None if deleted) for every seen file that changed since."""
     out = []
@@ -153,10 +145,6 @@ def _check_secret(path):
     name = os.path.basename(path)
     if any(fnmatch.fnmatch(name, pat) for pat in _SECRET_PATTERNS):
         raise ValueError(f"Refused: '{path}' may contain secrets.")
-
-def _check_stale(ctx, path):
-    if file_changed_since_read(ctx, path):
-        raise ValueError(f"'{path}' changed since you last read/wrote it (bash, user or another agent). Re-read it (read_file since_last_read=True shows just the diff).")
 
 
 
@@ -419,7 +407,6 @@ def write_file(ctx: ex6.Context, file: str, content: str) -> str:
     p = ctx.resolve(file)
     with _get_file_lock(ctx, p):
         if os.path.exists(p):
-            _check_stale(ctx, file)
             old, newline = _read_text(p)
         else:
             old, newline = "", "\n"
@@ -532,7 +519,6 @@ def patch_file(ctx: ex6.Context, file: str, patch: str) -> str:
     """
     p = ctx.resolve(file)
     with _get_file_lock(ctx, p):
-        _check_stale(ctx, file)
         with open(p, "r", encoding="utf-8", newline="") as f:
             old = f.read()
         updated = _apply_file_patch(old, patch)
@@ -657,7 +643,6 @@ def edit_file_lines(ctx: ex6.Context, file: str, start: int, end: int, content: 
     If you have not read the lines or headers, your edits will automatically be rejected.
     Use this in conjunction with read_headers and/or read_body to replace/rewrite entire functions or classes.
     """
-    _check_stale(ctx, file)
     p = ctx.resolve(file)
 
     with _get_file_lock(ctx, p):
