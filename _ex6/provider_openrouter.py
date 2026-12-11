@@ -3,6 +3,7 @@
 # Requires OPENROUTER_API_KEY for OpenRouter requests.
 
 import json
+import functools
 import ex6
 import openai
 import os
@@ -11,6 +12,12 @@ import copy
 import threading
 from datetime import date
 from _ex6.provider_util import log_invoke
+
+
+@functools.cache
+def _client(api_key):
+    """One pooled client per key; a client per call leaks sockets until gc."""
+    return openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key)
 
 
 DAILY_LIMIT = 25.0  # $ per day across all ex6 processes; None = no limit
@@ -169,11 +176,6 @@ def invoke_openrouter(ctx: ex6.Context):
                 target["content"] = _apply_cache_control(
                     content, {"type": "ephemeral"})
 
-    client = openai.OpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=os.environ.get("OPENROUTER_API_KEY", ""),
-    )
-
     extra = {}
     if ctx.model.startswith("anthropic/"):
         body = {"provider": {"order": ["Anthropic"], "allow_fallbacks": False}}
@@ -183,7 +185,7 @@ def invoke_openrouter(ctx: ex6.Context):
 
     ctx.app.debug_print(f"[invoke] model={ctx.model} msgs={len(messages)}")
     try:
-        response = client.chat.completions.create( # type: ignore[arg-type]
+        response = _client(os.environ.get("OPENROUTER_API_KEY", "")).chat.completions.create( # type: ignore[arg-type]
             model=ctx.model,
             messages=messages,
             stream=True,
@@ -251,6 +253,8 @@ def invoke_openrouter(ctx: ex6.Context):
         log_invoke(ctx, "openrouter", messages, tools, result, text)
         yield result
         return
+    finally:
+        response.close()
     ctx.app.debug_print(f"[invoke] stream done, {chunk_count} chunks, finish={finish_reason}")
 
     tool_calls = []

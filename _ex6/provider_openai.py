@@ -4,6 +4,7 @@
 
 
 import json
+import functools
 import ex6
 import openai
 import os
@@ -105,13 +106,14 @@ def _capture_usage(headers, app):
     )
 
 
-def _codex_client(access_token, account_id):
+@functools.cache
+def _codex_client():
+    """One pooled client per process; auth goes per request (a client per call leaks sockets until gc)."""
     return openai.OpenAI(
         base_url="https://chatgpt.com/backend-api/codex",
-        api_key=access_token,
+        api_key="per-request",
         max_retries=0,
         default_headers={
-            "chatgpt-account-id": account_id,
             "OpenAI-Beta": "responses=experimental",
             "originator": "codex_cli_rs",
             "User-Agent": _user_agent(),
@@ -174,7 +176,8 @@ def _codex_stream(app, **kw):
     access_token, account_id = _codex_auth()
 
     def start(token):
-        raw = _codex_client(token, account_id).responses.with_raw_response.create(stream=True, **kw)
+        headers = {**kw.get("extra_headers", {}), "Authorization": f"Bearer {token}", "chatgpt-account-id": account_id}
+        raw = _codex_client().responses.with_raw_response.create(stream=True, **{**kw, "extra_headers": headers})
         _capture_usage(raw.headers, app)
         return raw.parse()
 
@@ -209,11 +212,12 @@ def generate_image(ctx: ex6.Context, prompt: str, path: str, background: str = "
         tools=[{"type": "image_generation", "output_format": fmt, "background": background}],
         tool_choice={"type": "image_generation"}, extra_body={"store": False}, timeout=300)
     item = None
-    for event in stream:
-        if event.type == "response.output_item.done" and event.item.type == "image_generation_call":
-            item = event.item.model_dump(exclude_none=True)
-        elif event.type in ("response.failed", "error"):
-            raise RuntimeError(getattr(getattr(event, "response", None), "error", None) or getattr(event, "message", event.type))
+    with stream:
+        for event in stream:
+            if event.type == "response.output_item.done" and event.item.type == "image_generation_call":
+                item = event.item.model_dump(exclude_none=True)
+            elif event.type in ("response.failed", "error"):
+                raise RuntimeError(getattr(getattr(event, "response", None), "error", None) or getattr(event, "message", event.type))
     if not item or not item.get("result"):
         raise RuntimeError(f"no image returned (status: {item and item.get('status')})")
 
@@ -328,6 +332,8 @@ def invoke_openai(ctx: ex6.Context):
         log_invoke(ctx, "openai", sent, tools, result, text)
         yield result
         return
+    finally:
+        stream.close()
 
     if tool_calls:
         finish_reason = "tool_calls"
