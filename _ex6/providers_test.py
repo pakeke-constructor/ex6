@@ -232,7 +232,32 @@ def test_resume(p, cfg, nums):
     check(p, "resume: history kept on next turn", not errors(rs3) and fork.data["test:nonce"] in reply, repr(reply[:100]))
 
 
-TESTS = [test_basic, test_tool_args, test_tool_results, test_image, test_big_images, test_caching, test_resume]
+def other_agent(ctx: ex6.Context):
+    """Runs another agent to completion."""
+    ctx.data_volatile["test:proc"] = provider_anthropic._processes.get(ctx)
+    run(make_ctx(PROVIDERS["anthropic"], "t_reap_other", "Reply 'ok'."), "Go.")
+    return "done"
+
+
+def test_idle_reap(p, cfg, nums):
+    # Headless callers never remove contexts: idle claude processes past MAX_IDLE must close (but not mid-turn ones),
+    # and their context resume from history.
+    if p != "anthropic":
+        return
+    code = str(random.randint(1000, 9999))
+    ctx = make_ctx(cfg, "t_reap", "You are a test agent. Follow instructions exactly.", [other_agent])
+    with patch.object(provider_anthropic, "MAX_IDLE", 1):
+        run(ctx, f"My favorite number is {code}. Call other_agent, then reply 'ok'.")
+        old = provider_anthropic._processes.get(ctx)
+        check(p, "reap: mid-turn process kept", old and old is ctx.data_volatile.get("test:proc"))
+        for _ in range(2):  # LRU: the inner agent ended before ctx, so it goes first
+            run(make_ctx(cfg, "t_reap_other", "Reply 'ok'."), "Go.")
+    check(p, "reap: idle process closed", old and old.closed and ctx not in provider_anthropic._processes)
+    reply, rs = run(ctx, "What is my favorite number? Reply with only the number.")
+    check(p, "reap: resumed with history", not errors(rs) and code in reply, repr(reply[:100]))
+
+
+TESTS = [test_basic, test_tool_args, test_tool_results, test_image, test_big_images, test_caching, test_resume, test_idle_reap]
 
 
 def run_tests(names=("anthropic", "openai")):

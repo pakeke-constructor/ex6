@@ -107,7 +107,12 @@ def render_footer(tui, buf, r, ctx):
 
 # ctx -> _ClaudeProcess. Module-level (not data_volatile) so a stale process is
 # closed when replaced; otherwise it'd leak, as reader threads keep it alive.
+# Closed when its context is removed, or when it's idle (ctx not running; a ctx waiting on
+# tools/subagents is running) behind MAX_IDLE more recently used ones: headless callers
+# (eg agents_long_horizon.run) never remove contexts. A closed context's next invoke resumes from history.
 _processes = {}
+_lock = threading.Lock()  # eviction's is_running check + close vs an invoke taking its process
+MAX_IDLE = 3
 atexit.register(lambda: [p.close() for p in list(_processes.values())])
 
 
@@ -624,7 +629,11 @@ def invoke_llm(ctx: ex6.Context):
 
 def invoke_anthropic(ctx: ex6.Context):
     messages = ctx.get_messages()
-    process = _processes.get(ctx)
+    with _lock:
+        idle = sorted((c for c in _processes if not c.is_running()), key=lambda c: c.last_invoke_time_end)
+        for c in idle[:-MAX_IDLE]:
+            _processes.pop(c).close()
+        process = _processes.get(ctx)
     completed = False
     try:
         new = process.new_messages(messages) if process else None
