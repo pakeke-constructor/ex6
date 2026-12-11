@@ -36,22 +36,27 @@ def context_usage_reminder(remind: Optional[int] = 100_000, require: Optional[in
     return hook
 
 
-def time_reminder(soft_limit: int = 5 * 60, subagent_limit: int = 2 * 60, interval: int = 30):
-    """after_tool_calls hook factory: once the current invoke() run passes its soft limit, appends `<time_reminder>` to the last tool result every `interval` seconds.
-    Subagents (ctx.data["tools:subagent_depth"]) default to `subagent_limit`. ctx.data["reminders:soft_time_limit"] overrides both (None disables)."""
+def time_reminder(soft_limit: int = 5 * 60, subagent_limit: int = 2 * 60, start: int = 30, interval: int = 10):
+    """after_tool_calls hook factory: once the current invoke() run passes `start` seconds, appends `<time_reminder>` (wall-clock time elapsed) to the last tool result at most every `interval` seconds.
+    Past the soft limit it also warns that the human might be waiting. Subagents (ctx.data["tools:subagent_depth"]) default to `subagent_limit`.
+    ctx.data["reminders:soft_time_limit"] overrides both (None = elapsed time only, no warning). Off while app.long_horizon."""
+    def fmt(s):
+        return f"{int(s // 60)}m{int(s % 60):02d}s"
     def hook(ctx: Context):
+        if ctx.app.long_horizon: return # unattended: nobody waiting, don't pressure the agent to wrap up
         msgs = ctx.get_messages()
         if not msgs or msgs[-1].role != "tool": return
         default = subagent_limit if "tools:subagent_depth" in ctx.data else soft_limit
         limit = ctx.data.get("reminders:soft_time_limit", default)
-        if limit is None: return
         now = time.time()
         elapsed = now - ctx.invoke_time_start
-        if elapsed < limit: return
+        if elapsed < start: return
         last = ctx.data_volatile.get("reminders:time_reminder_at", 0)
         if last >= ctx.invoke_time_start and now - last < interval: return
         ctx.data_volatile["reminders:time_reminder_at"] = now
-        note = f"Running for {int(elapsed // 60)}m{int(elapsed % 60):02d}s (soft limit {int(limit // 60)}m{int(limit % 60):02d}s). Be wary that the human might be waiting."
+        note = f"{fmt(elapsed)} elapsed."
+        if limit is not None and elapsed >= limit:
+            note += f" Past soft limit of {fmt(limit)}. Be wary that the human might be waiting."
         r = msgs[-1].content
         msgs[-1].content = ex6.ToolResult(f"{r.text}\n\n<time_reminder>{note}</time_reminder>", r.attachments)
     return hook
