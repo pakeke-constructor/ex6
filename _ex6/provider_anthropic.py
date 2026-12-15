@@ -20,8 +20,7 @@ consumer, state derived from history) is what keeps that guarantee cheap.
 
 Context overhead (can't be removed without --bare, which needs an API key):
 - system: "You are a Claude agent, built on Anthropic's Claude Agent SDK."
-- first user msg: <system-reminder>s with environment (cwd, platform, OS), model name, date.
-- small "<total_tokens> left" reminders appended to some turns.
+- first user msg: <system-reminder>s with environment (cwd, platform, OS), model name, account email, date.
 """
 import atexit
 import base64
@@ -343,6 +342,11 @@ class _ClaudeProcess:
         env.setdefault("MAX_MCP_OUTPUT_TOKENS", "1000000")  # ex6 tools own output size
         env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
         env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"  # drops the "<total_tokens> left" reminder
+        env["DISABLE_AUTO_COMPACT"] = "1"  # ex6 owns the history
+        env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] = "1"
+        env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
         env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
         env["CLAUDE_AGENT_SDK_MCP_NO_PREFIX"] = "1"  # tools named as ex6 names them
