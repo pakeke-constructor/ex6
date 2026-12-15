@@ -7,7 +7,7 @@
 
 
 from _ex6.tools import handoff, AGENTS_MD, ENV_PROMPT
-from _ex6.skills import load_skill, refresh_skill_doc
+from _ex6.skills import load_skill
 from _ex6.agents import OPUS, READ, WRITE, SHELL, SUBAGENTS
 from _ex6.reminders import context_usage_reminder
 from _ex6.commands import format_context
@@ -320,7 +320,6 @@ def finalize_task(repo, branch, bead, t, agents, base_branch):
     for ctx in agents:
         ctx.clear()
         ctx.purge_cache() # reload AGENTS.md etc
-    refresh_skill_doc()
 
 #
 #

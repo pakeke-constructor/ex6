@@ -832,7 +832,7 @@ def _validate_tool_sig(name: str, fn: Callable):
         raise TypeError(f"Tool '{name}' first param must be ctx: Context, got {ann!r}")
 
 
-def tool_to_schema(name: str, fn: Callable) -> dict:
+def tool_to_schema(ctx: "Context", name: str, fn: Callable) -> dict:
     _validate_tool_sig(name, fn)
     sig = inspect.signature(fn)
     params = list(sig.parameters.values())[1:]  # skip ctx
@@ -850,7 +850,7 @@ def tool_to_schema(name: str, fn: Callable) -> dict:
         "type": "function",
         "function": {
             "name": name,
-            "description": (fn.__doc__ or "").strip(),
+            "description": (fn.get_ex6_description(ctx) if hasattr(fn, "get_ex6_description") else fn.__doc__ or "").strip(),
             "parameters": {"type": "object", "properties": props, "required": required}
         }
     }
@@ -1213,7 +1213,7 @@ class Context:
         return tools
 
     def get_tool_schemas(self) -> list[dict]:
-        return [tool_to_schema(name, fn) for name, fn in self.get_tools().items() if not isinstance(fn, NativeTool)]
+        return [tool_to_schema(self, name, fn) for name, fn in self.get_tools().items() if not isinstance(fn, NativeTool)]
 
     def get_native_tools(self) -> list[str]:
         return [name for name, fn in self.get_tools().items() if isinstance(fn, NativeTool)]

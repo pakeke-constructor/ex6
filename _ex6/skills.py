@@ -3,7 +3,7 @@
 
 """
 skills: Progressive disclosure. LLMs can list/load skill files.
-Skill files live in _ex6/skills/*.md.
+Skill files live in <cwd>/_ex6/_skills/*.md or <cwd>/skills/*.md (resolved per call from ctx.cwd).
 Requires yaml frontmatter with name and description fields.
 
 Skill format uses anthropic's skill format, using progressive disclosure:
@@ -17,14 +17,15 @@ description: <what it does + when to use it>
 blah blah.
 blah
 """
+import os
 import ex6
 import yaml
 from pathlib import Path
-from typing import Optional
 
 
-_skills_dir = Path.cwd() / "_ex6" / "_skills"
-
+def _skill_paths(ctx):
+    root = Path(ctx.cwd or os.getcwd())
+    return {p.stem: p for d in ("_ex6/_skills", "skills") for p in sorted((root / d).glob("*.md"))}
 
 
 def _parse_frontmatter(path, text):
@@ -44,41 +45,27 @@ def _parse_frontmatter(path, text):
     raise ValueError(f"{path}: missing closing '---'")
 
 
-def _list_skills():
-    if not _skills_dir.exists(): return []
-    out = []
-    for p in sorted(_skills_dir.glob("*.md")):
-        text = p.read_text(encoding="utf-8")
-        name, desc, _ = _parse_frontmatter(p, text)
-        out.append((name, desc))
-    return out
+def _list_skills(ctx):
+    return [_parse_frontmatter(p, p.read_text(encoding="utf-8"))[:2] for p in _skill_paths(ctx).values()]
 
 
 def load_skill(ctx: ex6.Context, skill_id: str = "") -> str:
     if not skill_id:
-        lines = [f"{sid}: {desc}" for sid, desc in _list_skills()]
+        lines = [f"{sid}: {desc}" for sid, desc in _list_skills(ctx)]
         return "\n".join(lines) if lines else "(no skills are available!)"
-    path = _skills_dir / f"{skill_id}.md"
-    if not path.exists():
-        avail = ", ".join(sid for sid, _ in _list_skills())
-        raise ValueError(f"Unknown skill '{skill_id}'. Available: {avail}")
-    text = path.read_text(encoding="utf-8")
-    name, _, body = _parse_frontmatter(path, text)
+    paths = _skill_paths(ctx)
+    if skill_id not in paths:
+        raise ValueError(f"Unknown skill '{skill_id}'. Available: {', '.join(paths)}")
+    name, _, body = _parse_frontmatter(paths[skill_id], paths[skill_id].read_text(encoding="utf-8"))
     return f"[skill: {name}]\n{body}"
 
 
-
-def refresh_skill_doc():
+def _description(ctx):
     doc = "Load a skill's content into the conversation. Omit skill_id to list current skills.\n"
-    skills = _list_skills()
+    skills = _list_skills(ctx)
     if not skills:
-        doc += "No skills exist."
-    else:
-        doc += "Available skills:\n"
-        for sid, desc in skills:
-            doc += f"  {sid}: {desc}\n"
-    load_skill.__doc__ = doc
+        return doc + "No skills exist."
+    return doc + "Available skills:\n" + "".join(f"  {sid}: {desc}\n" for sid, desc in skills)
 
 
-refresh_skill_doc()
-
+load_skill.get_ex6_description = _description
