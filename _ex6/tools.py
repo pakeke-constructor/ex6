@@ -694,7 +694,17 @@ def edit_file_lines(ctx: ex6.Context, file: str, start: int, end: int, content: 
 def glob(ctx: ex6.Context, pattern: str) -> str:
     """Find files matching a glob pattern (recursive). Returns newline-separated paths."""
     root = ctx.cwd or os.getcwd()
-    matches = [m for m in _glob.glob(pattern, recursive=True, root_dir=root) if not _is_gitignored(ctx, m)]
+    regex = re.compile(_glob.translate(pattern, recursive=True, include_hidden=True), re.IGNORECASE if os.name == "nt" else 0)
+    matches = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        dirnames[:] = [d for d in dirnames if not _is_gitignored(ctx, d if rel_dir == "." else os.path.join(rel_dir, d))]
+        for name in dirnames + filenames:
+            p = name if rel_dir == "." else os.path.join(rel_dir, name)
+            if regex.fullmatch(p) and not _is_gitignored(ctx, p):
+                matches.append(p)
+    if not matches and os.path.isabs(pattern):
+        matches = _glob.glob(pattern, recursive=True, include_hidden=True)
     return "\n".join(matches) if matches else "No matches."
 
 
@@ -771,7 +781,7 @@ def search(ctx: ex6.Context, pattern: str, file_glob: str = "**/*", max_results:
 
     regex = re.compile(pattern)
     glob_flags = re.IGNORECASE if os.name == "nt" else 0
-    glob_regex = re.compile(_glob.translate(file_glob, recursive=True, include_hidden=False), glob_flags)
+    glob_regex = re.compile(_glob.translate(file_glob, recursive=True, include_hidden=True), glob_flags)
     root = ctx.cwd or os.getcwd()
     start_idx = (page - 1) * max_results
     end_idx = start_idx + max_results
