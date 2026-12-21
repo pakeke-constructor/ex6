@@ -46,7 +46,13 @@ def _parse_frontmatter(path, text):
 
 
 def _list_skills(ctx):
-    return [_parse_frontmatter(p, p.read_text(encoding="utf-8"))[:2] for p in _skill_paths(ctx).values()]
+    skills = []
+    for sid, p in _skill_paths(ctx).items():
+        try:
+            skills.append(_parse_frontmatter(p, p.read_text(encoding="utf-8"))[:2])
+        except Exception as e:
+            skills.append((sid, f"(broken skill file, failed to load: {str(e).splitlines()[0]})"))
+    return skills
 
 
 def load_skill(ctx: ex6.Context, skill_id: str = "") -> str:
