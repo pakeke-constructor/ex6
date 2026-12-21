@@ -52,6 +52,7 @@ A copntext contains messages, its model, and the tools it can use.
 Every agent you see in the agent list is a Context.
 
 Instantiation: `Context(app, "name", model="openai/model", reasoning="low", messages=[...], tools=[...])`. An agent is mostly "a system prompt plus some tools".
+`reasoning` is one ordered scale for every provider (`ex6.EFFORTS`: none minimal low medium high xhigh max persistent) meaning "how hard, within this model's range"; providers always send it, clamped via `ex6.clamp_effort(level, supported)` (highest supported <= level; only explicit "none" turns thinking off). "persistent" = astra persistent mode (no effort cap); elsewhere it clamps to max.
 
 Running it: `ctx.invoke("some prompt")` adds the user message and starts the LLM in a background thread. It keeps looping (LLM replies, tools run, LLM replies again) until the model stops calling tools. `ctx.stop_early = True` asks it to stop.
 
@@ -73,7 +74,7 @@ If you need to store more complex data (like lists, dicts, objects), you must us
 
 LLM / tools:
 - `ResponseChunk`: streamed chunk from invoke_llm ("text" or "cot").
-- `LLMResult`: final result of invoke_llm: tokens, tool_calls, native_calls, finish_reason, error, cost.
+- `LLMResult`: final result of invoke_llm: tokens, tool_calls, native_calls, finish_reason, error, cost, provider_state (opaque `{"provider", "model", ...}` -> `Message.provider_state`; the same provider/model replays it next turn, eg encrypted reasoning).
 - `NativeTool`: provider-hosted tool (eg web search), placed in tool lists like a normal tool. Provider runs it: no schema sent, ex6 never calls it, `approve_tool` is NOT consulted. Providers raise on names they don't support. Each call is recorded as `{id, name, args, result}` in `LLMResult.native_calls` -> `Message.native_calls` (display/debug only, never sent back), rendered as `native:<name>` tool rows, logged by `log_invoke`. `ctx.get_native_tools()` lists names.
 - `ToolResult`: tool output: text + attachments.
 - `PendingTool`: a tool call awaiting its result.
@@ -146,8 +147,8 @@ Tools / agents:
 Providers / models:
 - _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB).
 - _ex6/provider_openrouter.py - openrouter provider, fallback invoke_llm handler (order=100) for every model. Owns daily spend tracking (provider-reported cost, else $0): `DAILY_LIMIT` (default $25, None = off), `spent_today()`, /usage. Also cache_manually, supports_audio handler.
-- _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image)
-- _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH
+- _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image). System prompt goes as a developer item; reasoning items replayed. `reasoning="persistent"` sends effort "disabled" on astra (Codex persistent mode)
+- _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH. Thinking summaries on; restarts the process when model/reasoning change
 - _ex6/providers_test.py - smoke test for silent provider failures (caching, tool args/results, images, protocol drift).
 - _ex6/models.py - plain model id constants (`OPUS_LATEST`, `SOL_LATEST`, `LUNA_LATEST`, ...). Plugins use these or plain id strings; no registry/pricing.
 

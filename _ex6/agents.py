@@ -111,7 +111,7 @@ OPUS: dict[str, Any]   = dict(name="OPUS", model=models.OPUS_LATEST, reasoning="
 LUNA: dict[str, Any]   = dict(name="LUNA", model=models.LUNA_LATEST, reasoning="high")
 TERRA: dict[str, Any]  = dict(name="TERRA", model=models.TERRA_LATEST, reasoning="high")
 # right now, GPT_56_SOL is stronger that GPT-6.
-SOL: dict[str, Any]    = dict(name="SOL", model="openai/gpt-5.6-sol", reasoning="high")
+SOL: dict[str, Any]    = dict(name="SOL", model=models.SOL_LATEST, reasoning="high")
 ASTRA: dict[str, Any]  = dict(name="ASTRA", model=models.ASTRA_LATEST, reasoning="high")
 
 

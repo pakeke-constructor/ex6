@@ -2037,7 +2037,7 @@ def explore_agent(ctx: ex6.Context, prompt: str, files: list = None) -> str:
         prompt = "\n".join(parts) + "\n\n" + prompt
 
     sub_name = f"explore_{int(time.time() * 1000)}"
-    sub = Context(ctx.app, sub_name, model=EXPLORE_MODEL, reasoning="none", cwd=ctx.cwd, messages=[EXPLORE_SYSTEM_PROMPT], ephemeral=True)
+    sub = Context(ctx.app, sub_name, model=EXPLORE_MODEL, reasoning="low", cwd=ctx.cwd, messages=[EXPLORE_SYSTEM_PROMPT], ephemeral=True)
     add_tool_repetition_guard(sub, [read_file, read_headers, read_body, search, glob])
     sub.parent = ctx.name
     tui = ctx.app.tui

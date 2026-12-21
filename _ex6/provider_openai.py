@@ -138,19 +138,39 @@ def _responses_tool_output(result: ex6.ToolResult):
     return [{"type": "input_text", "text": result.text}] + [_input_image(a) for a in result.attachments]
 
 
+def _replay_items(m: ex6.Message, c, model: str):
+    """Output items saved from this assistant turn (encrypted reasoning, phase), if they still match it."""
+    st = m.provider_state
+    if not st or st.get("provider") != "openai" or st.get("model") != model:
+        return None
+    items = st["items"]
+    text = "".join(p["text"] for it in items if it["type"] == "message"
+                   for p in it["content"] if p["type"] == "output_text")
+    calls = [(it["call_id"], it["name"], json.loads(it["arguments"] or "{}"))
+             for it in items if it["type"] == "function_call"]
+    if text != (c or "") or calls != [(tc["id"], tc["name"], tc["args"]) for tc in m.tool_calls or []]:
+        return None  # edited since: fall back to plain text/tool calls
+    return items
+
+
 def _to_responses_input(ctx: ex6.Context):
-    """Convert ex6 chat messages -> (instructions, Responses `input` items)."""
-    instructions = []
+    """Convert ex6 chat messages -> Responses `input` items. System messages become one leading developer item."""
+    system = []
     items = []
+    model = ctx.model.split("/", 1)[1]
     for m in ctx.get_messages():
         c = m.get_msg(ctx)
         if m.role == "system":
-            instructions.append(c if isinstance(c, str) else json.dumps(c))
+            system.append(c if isinstance(c, str) else json.dumps(c))
         elif m.role == "tool":
             output = _responses_tool_output(c) if isinstance(c, ex6.ToolResult) else c
             items.append({"type": "function_call_output",
                           "call_id": m.tool_call_id, "output": output})
         elif m.role == "assistant":
+            replay = _replay_items(m, c, model)
+            if replay:
+                items += replay
+                continue
             if c:
                 items.append({"type": "message", "role": "assistant",
                               "content": [{"type": "output_text", "text": c}]})
@@ -162,7 +182,21 @@ def _to_responses_input(ctx: ex6.Context):
             for token, attachment in m.attachments.items():
                 content += [{"type": "input_text", "text": token}, _input_image(attachment)]
             items.append({"type": "message", "role": "user", "content": content})
-    return "\n\n".join(instructions), items
+    # Developer item, not top-level `instructions`: GPT-6.2+ bills `instructions` uncached (appended after input).
+    prompt = "\n\n".join(system) or "You are a helpful coding assistant."
+    developer = [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": prompt}]}]
+    return developer + items
+
+
+# Effort: ex6.EFFORTS clamped per model (backend 400s list the supported values).
+# "persistent" (astra) goes on the wire as "disabled": no effort cap (Codex reasoning_effort.rs).
+def _efforts(model: str) -> list[str]:
+    base = ["low", "medium", "high", "xhigh", "max"]
+    if "luna" in model or "terra" in model:
+        return ["none"] + base
+    if "astra" in model:
+        return base + ["persistent"]
+    return base
 
 
 # Native tools: add to a context's tools explicitly. name -> Responses tool, sent verbatim.
@@ -237,9 +271,9 @@ def invoke_llm(ctx: ex6.Context):
 
 
 def invoke_openai(ctx: ex6.Context):
-    instructions, input_items = _to_responses_input(ctx)
-    instructions = instructions or "You are a helpful coding assistant."
-    sent = [{"role": "system", "content": instructions}] + input_items
+    input_items = _to_responses_input(ctx)
+    sent = input_items
+    model = ctx.model.split("/", 1)[1]
 
     # chat-completions tool schema -> flat Responses schema
     tools = [{"type": "function", "name": t["function"]["name"],
@@ -259,22 +293,24 @@ def invoke_openai(ctx: ex6.Context):
         ctx.data["openai:cache_key"] = str(uuid.uuid4())
     cache_key = ctx.data["openai:cache_key"]
     body = {"store": False, "include": ["reasoning.encrypted_content"], "prompt_cache_key": cache_key}
-    kw = {}
-    if ctx.reasoning != "none":
-        kw["reasoning"] = {"effort": ctx.reasoning, "summary": "auto"}
+    effort = ex6.clamp_effort(ctx.reasoning, _efforts(model))
+    if effort == "persistent":
+        effort = "disabled"
+    reasoning = {"effort": effort}
+    if effort != "none":
+        reasoning["summary"] = "auto"
 
     ctx.app.debug_print(f"[codex] model={ctx.model} items={len(input_items)}")
     try:
         stream = _codex_stream(
             ctx.app,
-            model=ctx.model.split("/", 1)[1],
-            instructions=instructions,
+            model=model,
             input=input_items,
+            reasoning=reasoning,
             tools=tools or openai.NOT_GIVEN,
             extra_body=body,
             extra_headers={"session-id": cache_key, "thread-id": cache_key},
             timeout=120,
-            **kw,
         )
     except Exception as e:
         ctx.app.debug_print(f"[codex] API EXCEPTION: {e}")
@@ -288,6 +324,7 @@ def invoke_openai(ctx: ex6.Context):
     finish_reason = "stop"
     tool_calls = []
     native_calls = []
+    replay = []  # reasoning/message/function_call output items, replayed next turn
     text = ""
     try:
         for event in stream:
@@ -297,7 +334,9 @@ def invoke_openai(ctx: ex6.Context):
                 yield ex6.ResponseChunk("text", event.delta)
             elif t == "response.reasoning_summary_text.delta":
                 yield ex6.ResponseChunk("cot", event.delta)
-            elif t == "response.output_item.done" and event.item.type == "function_call":
+            elif t == "response.output_item.done" and event.item.type in ("reasoning", "message", "function_call"):
+                replay.append(event.item.model_dump(exclude_none=True))
+            if t == "response.output_item.done" and event.item.type == "function_call":
                 it = event.item
                 try:
                     args = json.loads(it.arguments) if it.arguments else {}
@@ -338,8 +377,9 @@ def invoke_openai(ctx: ex6.Context):
     if tool_calls:
         finish_reason = "tool_calls"
 
+    state = {"provider": "openai", "model": model, "items": replay} if replay else None
     result = ex6.LLMResult(input_tokens, output_tokens, tool_calls, finish_reason, cost=0, native_calls=native_calls,
-                           cached_tokens=cached_tokens, raw_usage=raw_usage)
+                           cached_tokens=cached_tokens, raw_usage=raw_usage, provider_state=state)
     ctx.app.debug_print(f"[codex] result: in={input_tokens} out={output_tokens} cached={cached_tokens} tools={len(tool_calls)} native={len(native_calls)}")
     log_invoke(ctx, "openai", sent, tools, result, text)
     yield result

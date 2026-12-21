@@ -580,6 +580,20 @@ class NativeTool:
         return f"NativeTool({self.__name__!r})"
 
 
+Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"]
+EFFORTS: list[str] = list(Effort.__args__)  # ordered; "how hard, within this model's range"
+
+
+def clamp_effort(level: str, supported: list[str]) -> str:
+    """Highest supported level <= level, else the lowest supported. supported is in EFFORTS order.
+    Only an explicit "none" picks "none": asking for some thinking never turns it off."""
+    if level != "none" and len(supported) > 1:
+        supported = [s for s in supported if s != "none"]
+    i = EFFORTS.index(level)
+    below = [s for s in supported if EFFORTS.index(s) <= i]
+    return below[-1] if below else supported[0]
+
+
 @dataclass
 class Message:
     role: Literal["system", "user", "assistant", "tool"]
@@ -588,6 +602,7 @@ class Message:
     tool_calls: Optional[list] = None  # for assistant msgs with tool calls
     tool_call_id: Optional[str] = None  # for tool result msgs
     native_calls: Optional[list] = None  # provider-run NativeTool calls ({id, name, args, result}); display/debug only, never sent back
+    provider_state: Optional[dict] = None  # opaque provider data to replay on later turns (encrypted reasoning etc); {"provider": name, ...}
     overview: Optional[str] = None  # short label (system prompt previews)
     attachments: dict[str, Attachment] = field(default_factory=dict)
     _snapshot: Optional[str] = field(default=None, repr=False) # Snapshot ensures caching holds when we have callable messages with dynamic content
@@ -644,6 +659,7 @@ class LLMResult:
     error: Optional[str] = None
     cost: Optional[float] = None
     native_calls: list = field(default_factory=list)  # see Message.native_calls
+    provider_state: Optional[dict] = None  # see Message.provider_state
     cached_tokens: int = 0  # input tokens read from prompt cache (part of input_tokens)
     cache_write_tokens: int = 0  # input tokens written to prompt cache (part of input_tokens)
     raw_usage: dict = field(default_factory=dict)  # provider-native usage payload; debug/tests only
@@ -1036,7 +1052,7 @@ class Context:
     app: App
     name: str
     model: str
-    reasoning: Literal["low","medium","high","none"] = "none"  # "low", "medium", "high", or "none"
+    reasoning: Effort = "none"  # requested level on EFFORTS; providers clamp it to what the model supports
     invoke_llm: Optional[Callable] = None  # explicit LLM backend; else the invoke_llm handler chain picks by model
 
     messages: InitVar[Optional[list[Message]]] = None
@@ -1261,6 +1277,7 @@ class Context:
                 self.llm_result = item
                 message.tool_calls = item.tool_calls
                 message.native_calls = item.native_calls or None
+                message.provider_state = item.provider_state
                 if item.input_tokens:
                     message._current_tokens = item.input_tokens + item.output_tokens
 

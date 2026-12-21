@@ -47,21 +47,44 @@ def usage(tui):
     ex6.text_panel(tui, [f"OpenRouter today: ${spent_today():.4f} / {limit}"])
 
 
-_audio_models = None
+@functools.cache
+def _models() -> dict:
+    """OpenRouter /models by id, fetched once per process."""
+    import urllib.request
+    with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
+        return {m["id"]: m for m in json.load(r)["data"]}
 
 
 @ex6.handler
 def supports_audio(ctx: ex6.Context) -> bool:
     """True if ctx uses this provider and OpenRouter lists audio input for its model."""
-    global _audio_models
     if ctx.get_invoker() is not invoke_openrouter:
         return False
-    if _audio_models is None:
-        import urllib.request
-        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
-            models = json.load(r)["data"]
-        _audio_models = {m["id"] for m in models if "audio" in m["architecture"]["input_modalities"]}
-    return ctx.model.split(":")[0] in _audio_models
+    m = _models().get(ctx.model.split(":")[0])
+    return bool(m) and "audio" in m["architecture"]["input_modalities"]
+
+
+def _reasoning(model: str, level: str) -> dict | None:
+    """ctx.reasoning clamped to the model's supported_efforts; None if OpenRouter lists no efforts for it."""
+    info = (_models().get(model.split(":")[0]) or {}).get("reasoning") or {}
+    supported = sorted(info.get("supported_efforts") or [], key=ex6.EFFORTS.index)
+    if not supported:
+        return None
+    return {"effort": ex6.clamp_effort(level, supported)}
+
+
+def _merge_reasoning_details(acc: list, entries: list):
+    """Stream fragments share (type, index); concatenate their string fields."""
+    for e in entries:
+        last = acc[-1] if acc else None
+        if last and "index" in e and last.get("index") == e["index"] and last.get("type") == e.get("type"):
+            for k, v in e.items():
+                if isinstance(v, str) and k not in ("type", "format", "id"):
+                    last[k] = last.get(k, "") + v
+                else:
+                    last[k] = v
+        else:
+            acc.append(dict(e))
 
 
 def cache_manually(ctx: ex6.Context, ttl="1h"):
@@ -123,6 +146,9 @@ def msg_to_dict(m: ex6.Message, ctx: ex6.Context):
         ]
     if m.tool_call_id:
         d["tool_call_id"] = m.tool_call_id
+    state = m.provider_state or {}
+    if state.get("provider") == "openrouter" and state.get("model") == ctx.model:
+        d["reasoning_details"] = state["reasoning_details"]
     return d
 
 
@@ -176,23 +202,23 @@ def invoke_openrouter(ctx: ex6.Context):
                 target["content"] = _apply_cache_control(
                     content, {"type": "ephemeral"})
 
-    extra = {}
+    body = {}
     if ctx.model.startswith("anthropic/"):
-        body = {"provider": {"order": ["Anthropic"], "allow_fallbacks": False}}
-        if ctx.reasoning != "none":
-            body["reasoning"] = {"effort": ctx.reasoning}
-        extra["extra_body"] = body
+        body["provider"] = {"order": ["Anthropic"], "allow_fallbacks": False}
 
     ctx.app.debug_print(f"[invoke] model={ctx.model} msgs={len(messages)}")
     try:
+        reasoning = _reasoning(ctx.model, ctx.reasoning)  # fetches /models once
+        if reasoning:
+            body["reasoning"] = reasoning
         response = _client(os.environ.get("OPENROUTER_API_KEY", "")).chat.completions.create( # type: ignore[arg-type]
             model=ctx.model,
             messages=messages,
             stream=True,
             stream_options={"include_usage": True},
             tools=tools,
-            timeout=30,
-            **extra,
+            timeout=300,  # per read; high-effort models can think for minutes before the first token
+            extra_body=body,
         )
     except Exception as e:
         ctx.app.debug_print(f"[invoke] API EXCEPTION: {e}")
@@ -207,6 +233,7 @@ def invoke_openrouter(ctx: ex6.Context):
     raw_usage = {}
     finish_reason = "stop"
     tool_calls_acc = {}
+    reasoning_details = []
     chunk_count = 0
     text = ""
 
@@ -223,6 +250,9 @@ def invoke_openrouter(ctx: ex6.Context):
             reasoning = getattr(delta, 'reasoning', None) if delta else None
             if reasoning:
                 yield ex6.ResponseChunk("cot", reasoning)
+            details = getattr(delta, 'reasoning_details', None) if delta else None
+            if details:
+                _merge_reasoning_details(reasoning_details, details)
 
             if delta and delta.tool_calls:
                 for tc in delta.tool_calls:
@@ -275,7 +305,8 @@ def invoke_openrouter(ctx: ex6.Context):
 
     if error:
         tool_calls = []
-    result = ex6.LLMResult(input_tokens, output_tokens, tool_calls, finish_reason, cost=cost, error=error,
+    state = {"provider": "openrouter", "model": ctx.model, "reasoning_details": reasoning_details} if reasoning_details else None
+    result = ex6.LLMResult(input_tokens, output_tokens, tool_calls, finish_reason, cost=cost, error=error, provider_state=state,
                            cached_tokens=cached_tokens, cache_write_tokens=cache_write_tokens, raw_usage=raw_usage)
     ctx.app.debug_print(f"[invoke] result: in={input_tokens} out={output_tokens} cost=${cost:.4f} cached_tokens={cached_tokens} cache_write_tokens={cache_write_tokens} tools={len(tool_calls)}")
     log_invoke(ctx, "openrouter", messages, tools, result, text)

@@ -44,6 +44,7 @@ from _ex6.provider_util import log_invoke
 
 _INACTIVITY_TIMEOUT = 300  # seconds without any claude/MCP event mid-turn
 _CALL_TIMEOUT = 30  # seconds for claude to send tools/call for a result ex6 has ready
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort; adaptive thinking can't be turned off
 
 
 def _capture_usage(event, app):
@@ -285,6 +286,7 @@ class _ClaudeProcess:
         self.tools = _mcp_tools(ctx)
         self.native_tools = _native_tools(ctx)
         self.cwd = ctx.cwd  # proc is spawned here; restart if ctx moves (eg worktrees.attach)
+        self.model, self.effort = ctx.model, ex6.clamp_effort(ctx.reasoning, EFFORTS)
         # What this process has been sent + its replies (claude-code holds the real history), for log_invoke
         self.transcript = [{"role": "system", "content": self.system}, *history]
         self.native_calls = {}  # tool_use_id -> record, until claude echoes its result (may be a later pump)
@@ -331,12 +333,15 @@ class _ClaudeProcess:
             "--dangerously-skip-permissions",
             "--no-session-persistence",
             "--model", _model_name(ctx.model),
+            "--effort", self.effort,  # always explicit: omitted means claude code's own default (medium)
+            "--settings", json.dumps({"showThinkingSummaries": True}),  # else thinking_delta text is empty
             *resume,
         ]
-        if ctx.reasoning != "none":
-            args.extend(["--effort", ctx.reasoning])
 
         env = os.environ.copy()
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)  # would override --effort
+        if self.effort in ("xhigh", "max"):
+            env.setdefault("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "128000")  # claude code lowers it to the model's cap
         env.setdefault("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h")
         env.setdefault("MCP_TOOL_TIMEOUT", str(2 * 3600 * 1000))  # ex6 tools may wait on the user
         env.setdefault("MAX_MCP_OUTPUT_TOKENS", "1000000")  # ex6 tools own output size
@@ -452,6 +457,8 @@ class _ClaudeProcess:
         if self.system != _system_prompt(self.ctx) or self.tools != _mcp_tools(self.ctx):
             return None
         if self.native_tools != _native_tools(self.ctx) or self.cwd != self.ctx.cwd:
+            return None
+        if self.model != self.ctx.model or self.effort != ex6.clamp_effort(self.ctx.reasoning, EFFORTS):
             return None
         seen = self.seen
         if len(messages) <= len(seen) or not all(_same(self.ctx, a, b) for a, b in zip(seen, messages)):
