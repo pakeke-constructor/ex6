@@ -1,5 +1,5 @@
 FABLE_LATEST = "anthropic/claude-fable-5.2"
-OPUS_LATEST = "anthropic/claude-opus-5.5"
+OPUS_LATEST = "anthropic/claude-opus-5.6"
 SONNET_LATEST = "anthropic/claude-sonnet-5.5"
 ASTRA_LATEST = "openai/gpt-6.3-astra"
 SOL_LATEST = "openai/gpt-6.2-sol"
