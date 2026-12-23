@@ -79,6 +79,9 @@ def _snapshot(cwd, command):
         paths.update(glob.glob(full) if "*" in token else [full])
     snap = {}
     for p in sorted(paths)[:MAX_SNAPSHOT_FILES]:
+        # kernel files (eg /proc/kmsg) look like regular files, but reading them can block forever
+        if os.path.realpath(p).startswith(("/proc/", "/sys/", "/dev/")):
+            continue
         if os.path.isfile(p) and os.path.getsize(p) <= MAX_SNAPSHOT_BYTES:
             snap[p] = _read(p) or b""
     return snap
@@ -115,7 +118,7 @@ def _command(call):
 @ex6.pre_tool_call
 def before_shell(call, ctx):
     command = _command(call)
-    if not command:
+    if not command or ctx.app.tui is None: # headless: nothing renders the summaries
         return
     _t0[call["id"]] = time.monotonic()
     _snapshots[call["id"]] = _snapshot(ctx.cwd or os.getcwd(), command)
