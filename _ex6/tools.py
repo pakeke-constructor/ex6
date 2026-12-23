@@ -34,6 +34,7 @@ import tree_sitter
 import time
 import fnmatch
 import threading
+import signal
 import subprocess
 import shutil
 import datetime
@@ -1778,21 +1779,12 @@ def bash(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operati
     denial = _approve_command(ctx, "bash", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your bash request, with reason: {denial}")
     if not _IS_WINDOWS:
-        try:
-            result = subprocess.run([exe, "-c", command], capture_output=True, timeout=timeout, cwd=ctx.cwd)
-            out = (result.stdout + result.stderr).decode("utf-8", errors='replace')
-            out = _condense_output(out)
-            if result.returncode != 0:
-                out = f"[exit code {result.returncode}]\n" + out
-            return out.strip() or "(no output)"
-        except subprocess.TimeoutExpired as e:
-            out = ((e.stdout or b"") + (e.stderr or b"")).decode("utf-8", errors='replace')
-            return _timed_out(timeout, out)
+        return _shell(ctx, [exe, "-c", command], timeout, "utf-8")
     # `bash -c command` on Windows goes through list2cmdline + MSYS argv re-parsing, which collapses `\\` to `\`.
     # A script file has no quoting layer, so the command reaches bash byte-for-byte.
     with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8", newline="") as f:
         f.write(command)
-    return _windows_shell(ctx, [exe, f.name.replace("\\", "/")], timeout, "utf-8", script=f.name)
+    return _shell(ctx, [exe, f.name.replace("\\", "/")], timeout, "utf-8", script=f.name)
 
 
 def powershell(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.Operation:
@@ -1809,16 +1801,17 @@ def powershell(ctx: ex6.Context, command: str, timeout: int = 30) -> str | ex6.O
     timeout = min(timeout, MAX_TIMEOUT)
     denial = _approve_command(ctx, "powershell", {"command": command, "timeout": timeout})
     if denial: raise ValueError(f"User denied your powershell request, with reason: {denial}")
-    return _windows_shell(ctx, [exe, "-NoProfile", "-NonInteractive", "-Command", command],
+    return _shell(ctx, [exe, "-NoProfile", "-NonInteractive", "-Command", command],
                           timeout, locale.getpreferredencoding(False))
 
 
-def _windows_shell(ctx, args, timeout, encoding, script=None):
+def _shell(ctx, args, timeout, encoding, script=None):
     stdout, stderr = tempfile.TemporaryFile(), tempfile.TemporaryFile()
     try:
         proc = subprocess.Popen(args,
                                 stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                cwd=ctx.cwd, creationflags=subprocess.CREATE_NO_WINDOW)
+                                cwd=ctx.cwd, start_new_session=not _IS_WINDOWS,
+                                creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0)
     except Exception:
         stdout.close()
         stderr.close()
@@ -1829,7 +1822,11 @@ def _windows_shell(ctx, args, timeout, encoding, script=None):
 
     def cancel():
         nonlocal killer
-        if killer is None and proc.poll() is None:
+        if killer is not None or proc.poll() is not None: return
+        if not _IS_WINDOWS:
+            os.killpg(proc.pid, signal.SIGKILL)
+            killer = proc
+        else:
             killer = subprocess.Popen(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                       creationflags=subprocess.CREATE_NO_WINDOW)
