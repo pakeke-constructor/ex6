@@ -132,7 +132,7 @@ def dbg_keys(tui):
 
 def _llm_one_shot(app, model: str, system: str, user: str) -> str:
     """Synchronously run one LLM call. Returns assistant text."""
-    ctx = ex6.Context(app, name="__tmp_cm__", model=model, reasoning="none")
+    ctx = ex6.Context(app, name="__tmp_cm__", model=model, reasoning="low")
     ctx.append_message(ex6.Message(role="system", content=system))
     ctx.append_message(ex6.Message(role="user", content=user))
     result_text = []
