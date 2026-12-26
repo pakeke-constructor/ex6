@@ -39,7 +39,7 @@ import uuid
 from datetime import datetime, timezone
 
 import ex6
-from _ex6.provider_util import log_invoke
+from _ex6.provider_util import draw_usage, log_invoke, record_usage
 
 
 _INACTIVITY_TIMEOUT = 300  # seconds without any claude/MCP event mid-turn
@@ -47,61 +47,18 @@ _CALL_TIMEOUT = 30  # seconds for claude to send tools/call for a result ex6 has
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort; adaptive thinking can't be turned off
 
 
-def _capture_usage(event, app):
-    info = event.get("rate_limit_info") or {}
-    windows = info.get("unifiedWindows") or {}
-    usage = app.plugin_data.setdefault("anthropic:usage", {})
-    for key in ("five_hour", "seven_day"):
-        w = windows.get(key)
-        if w:
-            usage[key] = {"utilization": w.get("utilization", 0), "resets_at": w.get("resetsAt", 0)}
-    # Show whichever window is closest to its limit. Top-level utilization is a fallback
-    # only; the CLI usually just reports it inside unifiedWindows.
-    rate_type = info.get("rateLimitType", "")
-    util = info.get("utilization")
-    resets_at = info.get("resetsAt", 0)
-    for key in ("five_hour", "seven_day"):
-        w = windows.get(key)
-        if w and (util is None or w.get("utilization", 0) > util):
-            rate_type, util, resets_at = key, w.get("utilization", 0), w.get("resetsAt", 0)
-    if util is not None:
-        usage["utilization"] = util
-        usage["resets_at"] = resets_at
-        usage["rate_limit_type"] = rate_type
-    usage["ts"] = time.time()
-    app.debug_print(f"[claude] rate_limit: {rate_type} util={util}")
-
-
-def _fmt_reset(secs):
-    secs = max(0, int(secs))
-    days, remainder = divmod(secs, 86400)
-    h, m = remainder // 3600, (remainder % 3600) // 60
-    if days:
-        return f"{days}d {h}h"
-    return f"{h}h{m:02d}m" if h else f"{m}m"
+def _capture_usage(event):
+    windows = (event.get("rate_limit_info") or {}).get("unifiedWindows") or {}
+    record_usage("anthropic", {label: (w["utilization"] * 100, w.get("resetsAt", 0))
+                               for key, label in (("five_hour", "5h"), ("seven_day", "7d"))
+                               if "utilization" in (w := windows.get(key) or {})})
 
 
 @ex6.handler
 def render_footer(tui, buf, r, ctx):
     if ctx.get_invoker() is not invoke_anthropic:
         return False
-    x, y, w, h = r
-    th = tui.app.theme
-    usage = tui.app.plugin_data.get("anthropic:usage")
-    if not usage or "utilization" not in usage:
-        msg = "(unknown usage)"
-        buf.puts(x + w - len(msg) - 2, y, msg, txt_color=th.muted)
-        return True
-    pct = usage["utilization"] * 100
-    remaining = usage["resets_at"] - time.time()
-    rate_type = usage.get("rate_limit_type", "")
-    window = "5h" if "five_hour" in rate_type else "7d" if "seven_day" in rate_type else rate_type
-    filled = min(10, max(0, round(pct / 10)))
-    mid = f" {pct:.0f}% used / {window}, resets in {_fmt_reset(remaining)}"
-    bx = x + w - (10 + len(mid)) - 2
-    buf.puts(bx, y, "█" * filled, txt_color=(220, 140, 40))
-    buf.puts(bx + filled, y, "░" * (10 - filled), txt_color=th.muted)
-    buf.puts(bx + 10, y, mid, txt_color=(200, 150, 70))
+    draw_usage(buf, r, "anthropic", tui.app.theme, (220, 140, 40), (200, 150, 70))
     return True
 
 
@@ -389,8 +346,6 @@ class _ClaudeProcess:
                     continue
                 if event.get("type") == "control_response":
                     continue
-                if event.get("type") == "rate_limit_event":
-                    _capture_usage(event, self.ctx.app)
                 self.events.put(("claude", event))
             code = self.proc.wait()
         except Exception as e:
@@ -559,6 +514,9 @@ class _ClaudeProcess:
                     self._check_echoed(results, echoed)
                     yield self._result(usage, output_tokens, calls, native_calls, "tool_calls", text)
                     return
+
+            elif event.get("type") == "rate_limit_event":
+                _capture_usage(event)
 
             elif event.get("type") == "assistant":
                 for block in event["message"]["content"]:

@@ -28,15 +28,15 @@ from datetime import datetime
 from unittest.mock import patch
 
 import ex6
-from _ex6 import provider_openrouter, provider_anthropic, provider_openai
+from _ex6 import provider_openrouter, provider_anthropic, provider_openai, provider_util
 
 PROVIDERS = {
     # max_overhead: input tokens of a near-empty prompt; catches backends silently injecting context.
-    "anthropic": dict(model="anthropic/claude-haiku-4.5", invoker=provider_anthropic.invoke_anthropic, usage=("anthropic:usage", "utilization"),
+    "anthropic": dict(model="anthropic/claude-haiku-4.5", invoker=provider_anthropic.invoke_anthropic, usage=True,
                       min_ratio=0.8, max_overhead=2000),
-    "openai": dict(model="openai/gpt-6-luna", invoker=provider_openai.invoke_openai, usage=("openai:usage", "percent"),
+    "openai": dict(model="openai/gpt-6-luna", invoker=provider_openai.invoke_openai, usage=True,
                    min_ratio=0.5, max_overhead=500),
-    "openrouter": dict(model="anthropic/claude-haiku-4.5", invoker=provider_openrouter.invoke_openrouter, usage=None,
+    "openrouter": dict(model="anthropic/claude-haiku-4.5", invoker=provider_openrouter.invoke_openrouter, usage=False,
                        min_ratio=0.8, max_overhead=500),
 }
 CANARIES = ["invalid output", "unexpected control request", "stalled", "exception", "diverged", "malformed", "failed:"]
@@ -144,15 +144,15 @@ def errors(results):
 
 def test_basic(p, cfg, nums):
     ctx = make_ctx(cfg, "t_basic", "Reply with only the word you are given, nothing else.")
-    nonce = ctx.data["test:nonce"]
+    nonce, start = ctx.data["test:nonce"], time.time()
     reply, rs = run(ctx, nonce)
     check(p, "basic: no error", not errors(rs), str(errors(rs)))
     check(p, "basic: system prompt honored", reply.strip() == nonce, repr(reply[:200]))
     nums["overhead_tokens"] = overhead = rs[-1].input_tokens if rs else 0
     check(p, "basic: overhead tokens", 0 < overhead <= cfg["max_overhead"], f"in={overhead} max={cfg['max_overhead']}")
     if cfg["usage"]:
-        key, field = cfg["usage"]
-        check(p, "basic: usage captured (footer)", field in app.plugin_data.get(key, {}), str(app.plugin_data.get(key)))
+        usage = provider_util.get_usage(p)
+        check(p, "basic: usage captured (footer)", any(w["ts"] >= start for w in usage), str(usage))
 
 
 def test_tool_args(p, cfg, nums):

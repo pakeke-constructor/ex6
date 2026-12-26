@@ -145,7 +145,7 @@ Tools / agents:
 - _ex6/sigils.py - `;ssot`, `;git`, `;fast`, etc. in a prompt expand to `<user_reminder>` blocks on Enter (transform_user_prompt handler)
 
 Providers / models:
-- _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB).
+- _ex6/provider_util.py - shared provider helpers: `log_invoke` (opt-in via `LOG_INVOKES = True`; every invoke -> `<get_folder("provider_util")>/invokes2.db`, deduped message blobs, auto-culled past 1GB). Subscription usage: providers call `record_usage` with the limits each reply reports (`usage` table, shared across processes); `get_usage(provider)` reads it, `draw_usage` is the footer.
 - _ex6/provider_openrouter.py - openrouter provider, fallback invoke_llm handler (order=100) for every model. Owns daily spend tracking (provider-reported cost, else $0): `DAILY_LIMIT` (default $25, None = off), `spent_today()`, /usage. Also cache_manually, supports_audio handler.
 - _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image). System prompt goes as a developer item; reasoning items replayed. `reasoning="persistent"` sends effort "disabled" on astra (Codex persistent mode)
 - _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH. Thinking summaries on; restarts the process when model/reasoning change

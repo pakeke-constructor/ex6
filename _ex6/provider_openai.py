@@ -11,7 +11,7 @@ import os
 import time
 import base64
 import uuid
-from _ex6.provider_util import log_invoke
+from _ex6.provider_util import draw_usage, log_invoke, record_usage
 
 
 # ---------------------------------------------------------------------------
@@ -91,19 +91,15 @@ def _refresh_locked(path, data, debug):
     return tokens["access_token"]
 
 
-def _capture_usage(headers, app):
-    import time
-    pct = headers.get("x-codex-primary-used-percent")
-    if pct is None:
-        return
-    app.plugin_data.setdefault("openai:usage", {}).update(
-        percent=float(pct),
-        reset_after=float(headers.get("x-codex-primary-reset-after-seconds", 0)),
-        window=float(headers.get("x-codex-primary-window-minutes", 0)),
-        secondary=float(headers.get("x-codex-secondary-used-percent", 0)),
-        secondary_window=float(headers.get("x-codex-secondary-window-minutes", 0)),
-        ts=time.time(),
-    )
+def _capture_usage(headers):
+    windows = {}
+    for name in ("primary", "secondary"):
+        minutes = int(headers.get(f"x-codex-{name}-window-minutes") or 0)
+        if minutes:
+            label = f"{minutes // 1440}d" if minutes >= 1440 else f"{minutes // 60}h"
+            windows[label] = (float(headers.get(f"x-codex-{name}-used-percent") or 0),
+                              time.time() + float(headers.get(f"x-codex-{name}-reset-after-seconds") or 0))
+    record_usage("openai", windows)
 
 
 @functools.cache
@@ -212,7 +208,7 @@ def _codex_stream(app, **kw):
     def start(token):
         headers = {**kw.get("extra_headers", {}), "Authorization": f"Bearer {token}", "chatgpt-account-id": account_id}
         raw = _codex_client().responses.with_raw_response.create(stream=True, **{**kw, "extra_headers": headers})
-        _capture_usage(raw.headers, app)
+        _capture_usage(raw.headers)
         return raw.parse()
 
     try:
@@ -385,44 +381,10 @@ def invoke_openai(ctx: ex6.Context):
     yield result
 
 
-def _fmt_reset(secs):
-    secs = max(0, int(secs))
-    days, remainder = divmod(secs, 86400)
-    h, m = remainder // 3600, (remainder % 3600) // 60
-    if days:
-        return f"{days}d {h}h"
-    return f"{h}h{m:02d}m" if h else f"{m}m"
-
-
-def _render_openai_usage(tui, buf, x, y, w, th):
-    import time
-    usage = tui.app.plugin_data.setdefault("openai:usage", {})
-    if "percent" not in usage:
-        msg = "(unknown usage)"
-        buf.puts(x + w - len(msg) - 2, y, msg, txt_color=th.muted)
-        return
-    pct = usage["percent"]
-    remaining = usage["reset_after"] - (time.time() - usage["ts"])
-    filled = min(10, max(0, round(pct / 10)))
-    days = usage["window"] / 1440
-    window = f"{days:g}d" if days >= 1 else f"{usage['window'] / 60:g}h"
-    mid = f" {pct:.0f}% used / {window}, resets in {_fmt_reset(remaining)}"
-    secondary = ""
-    if usage["secondary_window"]:
-        secondary = f"  ({usage['secondary']:.0f}% secondary used)"
-    bx = x + w - (10 + len(mid) + len(secondary)) - 2
-    buf.puts(bx, y, "█" * filled, txt_color=th.accent)
-    buf.puts(bx + filled, y, "░" * (10 - filled), txt_color=th.muted)
-    buf.puts(bx + 10, y, mid, txt_color=th.accent_alt)
-    buf.puts(bx + 10 + len(mid), y, secondary, txt_color=th.muted)
-
-
 @ex6.handler
 def render_footer(tui, buf, r, ctx):
     if ctx.get_invoker() is not invoke_openai:
         return False
-    x, y, w, h = r
-    th = tui.app.theme
-    _render_openai_usage(tui, buf, x, y, w, th)
+    draw_usage(buf, r, "openai", tui.app.theme, tui.app.theme.accent, tui.app.theme.accent_alt)
     return True
 
