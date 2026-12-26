@@ -49,6 +49,7 @@ import tempfile
 import uuid
 from PIL import Image, ImageOps, UnidentifiedImageError
 from ex6 import Context, Message
+from pathlib import Path
 from typing import Optional
 
 
@@ -112,6 +113,10 @@ def changed_files(ctx) -> list[tuple[str, bytes, bytes | None]]:
         if new != old:
             out.append((p, old, new))
     return out
+
+def is_safe_file(p):
+    """True for regular files whose read can't block. Kernel files (eg /proc/kmsg) look regular, but reading them can hang forever."""
+    return os.path.isfile(p) and (_IS_WINDOWS or not os.path.realpath(p).startswith(("/proc/", "/sys/")))
 
 def _read_text(p):
     """Read utf-8 text with line endings untouched. Returns (text with \\n endings, original newline)."""
@@ -694,6 +699,10 @@ def edit_file_lines(ctx: ex6.Context, file: str, start: int, end: int, content: 
 
 def glob(ctx: ex6.Context, pattern: str) -> str:
     """Find files matching a glob pattern (recursive). Returns newline-separated paths."""
+    if os.path.isabs(pattern):
+        # pathlib's `**` doesn't follow symlinks; glob.glob's does, and never finishes in cyclic trees like /proc
+        anchor = Path(pattern).anchor
+        return "\n".join(map(str, Path(anchor).glob(pattern[len(anchor):]))) or "No matches."
     root = ctx.cwd or os.getcwd()
     regex = re.compile(_glob.translate(pattern, recursive=True, include_hidden=True), re.IGNORECASE if os.name == "nt" else 0)
     matches = []
@@ -704,8 +713,6 @@ def glob(ctx: ex6.Context, pattern: str) -> str:
             p = name if rel_dir == "." else os.path.join(rel_dir, name)
             if regex.fullmatch(p) and not _is_gitignored(ctx, p):
                 matches.append(p)
-    if not matches and os.path.isabs(pattern):
-        matches = _glob.glob(pattern, recursive=True, include_hidden=True)
     return "\n".join(matches) if matches else "No matches."
 
 
@@ -806,6 +813,8 @@ def search(ctx: ex6.Context, pattern: str, file_glob: str = "**/*", max_results:
             if _is_generated(name, file_glob):
                 continue
             fp = os.path.join(root, f)
+            if not is_safe_file(fp):
+                continue
             hits = []
             try:
                 with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
@@ -1035,8 +1044,8 @@ def read_image(ctx: ex6.Context, path: str, max_dimension: int = 3072,
 
     p = ctx.resolve(path)
     _check_sensitive_image_path(p)
-    if not os.path.isfile(p):
-        raise ex6.AfterOtherTools(f"'{path}' is not a file.")
+    if not is_safe_file(p):
+        raise ex6.AfterOtherTools(f"'{path}' is not a regular file.")
     source_size = os.path.getsize(p)
     if source_size > MAX_IMAGE_SOURCE_BYTES:
         raise ValueError(f"Image exceeds {MAX_IMAGE_SOURCE_BYTES // (1024 * 1024)} MB source limit.")
@@ -1120,8 +1129,8 @@ def read_file(ctx: ex6.Context, path: str, lines: Optional[tuple[int,int]] = Non
     """
     _check_secret(path)
     p = ctx.resolve(path)
-    if not os.path.isfile(p):
-        raise ex6.AfterOtherTools(f"'{path}' is not a file.")
+    if not is_safe_file(p):
+        raise ex6.AfterOtherTools(f"'{path}' is not a regular file.")
     with _get_file_lock(ctx, p):
         with open(p, "rb") as f:
             data = f.read()

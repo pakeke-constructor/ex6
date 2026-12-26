@@ -11,6 +11,7 @@ import threading
 import time
 from collections import Counter
 import ex6
+from _ex6.tools import is_safe_file
 
 SUMMARY_MODEL = "openai/gpt-6-luna"
 SHELL_TOOLS = ("bash", "powershell")
@@ -79,10 +80,7 @@ def _snapshot(cwd, command):
         paths.update(glob.glob(full) if "*" in token else [full])
     snap = {}
     for p in sorted(paths)[:MAX_SNAPSHOT_FILES]:
-        # kernel files (eg /proc/kmsg) look like regular files, but reading them can block forever
-        if os.path.realpath(p).startswith(("/proc/", "/sys/", "/dev/")):
-            continue
-        if os.path.isfile(p) and os.path.getsize(p) <= MAX_SNAPSHOT_BYTES:
+        if is_safe_file(p) and os.path.getsize(p) <= MAX_SNAPSHOT_BYTES:
             snap[p] = _read(p) or b""
     return snap
 
