@@ -2571,7 +2571,7 @@ def _yank(tui, text, what):
     tui.echo(f"yanked {what} ({n} line{'s' * (n > 1)})")
 
 
-def _unique_name(tui, base):
+def unique_name(tui, base):
     base = re.sub(r"\.\d+$", "", base)
     n = 2
     while tui.get_context(f"{base}.{n}"): n += 1
@@ -2698,7 +2698,7 @@ def key_stop(tui, n):
 def key_fork(tui, n):
     'Fork the agent.'
     ctx = tui.current
-    _add(tui, ctx.fork(_unique_name(tui, ctx.name)))
+    _add(tui, ctx.fork(unique_name(tui, ctx.name)))
 
 
 @key("o")
@@ -2712,7 +2712,7 @@ def key_fork_prompt(tui, n):
 def key_new(tui, n):
     'New agent from tui.favorite, type a prompt.'
     fav = tui.favorite or tui.current
-    ctx = fav.fork(_unique_name(tui, fav.name))
+    ctx = fav.fork(unique_name(tui, fav.name))
     ctx.clear()
     _add(tui, ctx)
     _open_input(tui, "")

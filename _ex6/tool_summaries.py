@@ -102,9 +102,10 @@ def _summarize(ctx, call_id, command):
     except Exception as e:
         ctx.app.debug_print(f"tool_summaries: {e}")
         return
-    text = text.strip().strip("`").strip()
-    if text[:1] in ("!", "?"):
-        _summaries[call_id] = text[0] + " " + text[1:].strip()[:60]
+    # luna sometimes doesn't stop: `! running tests\n<junk>! running tests`. Keep only the first summary.
+    m = re.match(r"[\s`]*([!?])\s*([^\n!?`]+)", text)
+    if m:
+        _summaries[call_id] = m[1] + " " + m[2].strip()[:60]
 
 
 def _command(call):
