@@ -150,6 +150,7 @@ Providers / models:
 - _ex6/provider_openai.py - openai provider, via ChatGPT subscription. invoke_llm handler for `openai/` ids. `WEB_TOOLS`: WEB_SEARCH. `generate_image(prompt, path)` tool (any agent; forced image_generation sub-request on Codex, approval-gated, returns the image). System prompt goes as a developer item; reasoning items replayed. `reasoning="persistent"` sends effort "disabled" on astra (Codex persistent mode)
 - _ex6/provider_anthropic.py - anthropic provider, via long-lived `claude -p` process. invoke_llm handler for `anthropic/` ids (no `:` suffix). `WEB_TOOLS`: WEB_SEARCH, WEB_FETCH. Thinking summaries on; restarts the process when model/reasoning change
 - _ex6/providers_test.py - smoke test for silent provider failures (caching, tool args/results, images, protocol drift).
+- _ex6/revive.py - `/revive <invoke id>`: rebuild an agent from the invoke log (messages, tool schemas, model, cwd) to prompt it; no id lists recent.
 - _ex6/models.py - plain model id constants (`OPUS_LATEST`, `SOL_LATEST`, `LUNA_LATEST`, ...). Plugins use these or plain id strings; no registry/pricing.
 
 UI / commands:
