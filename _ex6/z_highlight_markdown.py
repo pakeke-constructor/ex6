@@ -2,6 +2,8 @@ import ex6
 import re
 import zlib
 import itertools
+import string
+from dataclasses import dataclass, field
 from urllib.parse import quote
 
 # URL chars: no whitespace, no control chars, no parens (one balanced level allowed in md links).
@@ -9,21 +11,18 @@ _U = r'[^\s()<>\x00-\x1f\x7f]'
 MD_LINK = re.compile(r'\[([^\]\n]+)\]\((https?://(?:' + _U + r'|\(' + _U + r'*\))+)\)')
 OTHER_LINK = re.compile(r'\[[^\]]+\]\([^)]+\)')  # non-http md links: colored, kept raw (http ones become OSC 8)
 BARE_URL = re.compile(r'https?://[^\s<>"`\[\]\x00-\x1f\x7f]+')
-CODE_SPAN = re.compile(r'`[^`]+`')
+CODE_SPAN = re.compile(r'(`+)(?!`)(.+?)(?<!`)\1(?!`)')
+TOKEN = re.compile(r'\\[' + re.escape(string.punctuation) + r']|`+|\*+|_+|~{2,}|\[|https?://')
 URL_SAFE = ''.join(chr(i) for i in range(33, 127))
 HEADING = re.compile(r'#{1,6}\s')
 BULLET = re.compile(r'\s*(?:[-*]|\d+\.)\s')
 
 
-def delim(d):
-    """Emphasis delimited by d: must hug non-space text and not sit inside a word."""
-    q, c = re.escape(d), re.escape(d[0])
-    return re.compile(rf'(?<![\w{c}]){q}(?=[^\s{c}])(.+?)(?<=[^\s{c}]){q}(?![\w{c}])')
-
-
-# (pattern, marker len, flags): b bold, i italic, s strikethrough. Longest delimiters first.
-EMPHASIS = [(delim('***'), 3, 'bi'), (delim('___'), 3, 'bi'), (delim('**'), 2, 'b'), (delim('__'), 2, 'b'),
-            (delim('*'), 1, 'i'), (delim('_'), 1, 'i'), (delim('~~'), 2, 's')]
+@dataclass
+class Span:
+    text: str
+    styles: set[str] = field(default_factory=set)
+    url: str = ''
 
 
 def trim_bare_url(url):
@@ -37,23 +36,81 @@ def trim_bare_url(url):
     return url
 
 
-def find_links(line):
-    """{start: (end, label, url)}: non-overlapping, outside code spans, url is printable ASCII."""
-    taken = [m.span() for m in CODE_SPAN.finditer(line)]
-    links = {}
+EMPHASIS = {
+    '*': {'italic'}, '**': {'bold'}, '***': {'bold', 'italic'},
+    '_': {'italic'}, '__': {'bold'}, '___': {'bold', 'italic'},
+    '~~': {'strike'},
+}
 
-    def add(s, e, label, url):
-        if all(e <= a or s >= b for a, b in taken):
-            taken.append((s, e))
-            links[s] = (e, label, quote(url, safe=URL_SAFE))
 
-    for m in MD_LINK.finditer(line):
-        add(m.start(), m.end(), m[1], m[2])
-    for m in BARE_URL.finditer(line):
-        url = trim_bare_url(m[0])
-        if url.split('://', 1)[1]:
-            add(m.start(), m.start() + len(url), url, url)
-    return links
+def emphasis(spans, stack, marker, before, after):
+    # Openers stay literal until paired. A triple run can close * and ** separately.
+    if not before.isspace() and not after.isalnum():
+        for i in reversed(range(len(stack))):
+            start = stack[i]
+            opener = spans[start].text
+            if opener[0] != marker[0]:
+                continue
+            if opener != marker and 3 not in (len(opener), len(marker)):
+                continue
+            size = min(len(opener), len(marker))
+            styles = EMPHASIS[marker[:size]]
+            for span in spans[start + 1:]:
+                span.styles.update(styles)
+            spans[start].text = opener[:-size]
+            marker = marker[size:]
+            del stack[i + 1:]
+            if not spans[start].text:
+                stack.pop()
+            if not marker:
+                return
+    if not after.isspace() and not before.isalnum():
+        stack.append(len(spans))
+    spans.append(Span(marker))
+
+
+def inline_spans(text, links=True):
+    spans, stack = [], []
+    pos = 0
+    while m := TOKEN.search(text, pos):
+        start = m.start()
+        if start > pos:
+            spans.append(Span(text[pos:start]))
+        token, pos = m[0], m.end()
+        if token.startswith('\\'):
+            spans.append(Span(token[1:]))
+        elif token.startswith('`') and (code := CODE_SPAN.match(text, start)):
+            value = code[2]
+            if value.startswith(' ') and value.endswith(' ') and value.strip():
+                value = value[1:-1]
+            spans.append(Span(value, {'code'}))
+            pos = code.end()
+        elif links and token == '[' and (link := MD_LINK.match(text, start)):
+            label = inline_spans(link[1], links=False)
+            url = quote(link[2], safe=URL_SAFE)
+            for span in label:
+                span.url = url
+            spans.extend(label)
+            pos = link.end()
+        elif links and token == '[' and (link := OTHER_LINK.match(text, start)):
+            spans.append(Span(link[0], {'link'}))
+            pos = link.end()
+        elif links and token.startswith('http') and (bare := BARE_URL.match(text, start)):
+            url = trim_bare_url(bare[0])
+            if len(url) > len(token):
+                spans.append(Span(url, url=quote(url, safe=URL_SAFE)))
+                pos = start + len(url)
+            else:
+                spans.append(Span(token))
+        elif token in EMPHASIS:
+            before = text[start - 1] if start else ' '
+            after = text[pos] if pos < len(text) else ' '
+            emphasis(spans, stack, token, before, after)
+        else:
+            spans.append(Span(token))
+    if pos < len(text):
+        spans.append(Span(text[pos:]))
+    return spans
 
 
 def link_cell(ch, url):
@@ -63,51 +120,27 @@ def link_cell(ch, url):
 
 def inline_cells(text, th, color=None, style=None):
     """text -> [(cell, color, style)], one screen column per cell. Markers/backticks hidden, http links as OSC 8."""
-    n = len(text)
-    flags = {f: [False] * n for f in 'bisc'}
-    hidden = set()
-    code = []
-    for m in CODE_SPAN.finditer(text):
-        s, e = m.span()
-        code.append((s, e))
-        hidden.update((s, e - 1))
-        flags['c'][s:e] = [True] * (e - s)
-    for pat, k, fl in EMPHASIS:
-        for m in pat.finditer(text):
-            s, e = m.span()
-            if s in hidden or any(s < b and e > a for a, b in code):
-                continue
-            hidden.update(range(s, s + k))
-            hidden.update(range(e - k, e))
-            for f in fl:
-                flags[f][s:e] = [True] * (e - s)
-    other = [m.span() for m in OTHER_LINK.finditer(text)]
-    links = find_links(text)
+    out = []
+    base = set(style.split('_')) if style else set()
+    for span in inline_spans(text):
+        if not span.text:
+            continue
+        c = color or th.text
+        if 'code' in span.styles: c = th.md_code
+        elif span.url or 'link' in span.styles: c = th.md_link
+        elif 'bold' in span.styles: c = th.md_bold
+        elif 'italic' in span.styles: c = th.md_italic
 
-    out, i = [], 0
-    while i < n:
-        if i in links:
-            end, label, url = links[i]
-            out.extend((link_cell(ch, url), th.md_link, 'underline') for ch in label)
-            i = end
-            continue
-        if i in hidden:
-            i += 1
-            continue
-        ch, c, st = text[i], color or th.text, style
-        b, it = flags['b'][i], flags['i'][i]
-        if flags['c'][i]: c = th.md_code
-        elif any(s <= i < e for s, e in other): c = th.md_link
-        elif b: c = th.md_bold
-        elif it: c = th.md_italic
-        if b or it:
-            parts = (st or '').split('_')
-            st = '_'.join(p for p in ('bold', 'italic', 'underline')
-                          if p in parts or (p == 'bold' and b) or (p == 'italic' and it))
-        if flags['s'][i]:
-            ch = f"\x1b[9m{ch}\x1b[29m"
-        out.append((ch, c, st))
-        i += 1
+        styles = base | span.styles
+        if span.url:
+            styles.add('underline')
+        st = '_'.join(s for s in ('bold', 'italic', 'underline') if s in styles) or None
+        for ch in span.text:
+            if 'strike' in styles:
+                ch = f"\x1b[9m{ch}\x1b[29m"
+            if span.url:
+                ch = link_cell(ch, span.url)
+            out.append((ch, c, st))
     return out
 
 
