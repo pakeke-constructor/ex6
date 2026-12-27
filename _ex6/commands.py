@@ -224,7 +224,11 @@ def cm(tui, msg: Optional[str]):
         stat = _git("diff", "--stat", "-M", "HEAD").stdout
         hint = f"\nUser hint: {msg}" if msg else ""
         user = f"Write a commit message for this diff:{hint}\n\n{stat}\n{diff[:8000]}"
-        commit_msg = _llm_one_shot(tui.app, models.LUNA_LATEST, CM_SYSTEM_PROMPT, user)
+        text = _llm_one_shot(tui.app, models.LUNA_LATEST, CM_SYSTEM_PROMPT, user)
+        # luna sometimes doesn't stop: `fix: a\n<junk>fix: a` or `fix: afix: a`. Keep only the first message.
+        line = text.split("\n")[0]
+        repeat = line.find(line[:10], 1)
+        commit_msg = line[:repeat].strip() if repeat > 0 else line
         s["lines"].append(commit_msg)
         s["status"] = "Committing"
         result = _git("commit", "-m", commit_msg)
