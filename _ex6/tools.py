@@ -1353,11 +1353,11 @@ This tool output will give you guidance for how to structure a good handoff docu
 
 Handoff documents can vary a lot on a case-by-case basis.
 You should try to think to yourself:
-- "How to I preserve the original motivation, and prevent drift?"
+- "How do I preserve the original motivation, and prevent drift?"
 - "What does the future agent actually need to know?"
 
-It's important to use extremely clear english, avoid claudish, and for open-ended-problems:
-Be rather open, and encourage the agent to step back.
+Use extremely clear and plain english, and pick your words wisely.
+If the problem is open-ended or slightly vague, don't commit to a design: explain the issue and encourage the agent to step back.
 
 For a more complex case, a handoff doc could look something like this:
 <handoff_structure>
