@@ -1381,6 +1381,7 @@ And here's an example handoff for the above structure, with fictional jargon/fil
 There are occasional issues with syncBuffers that have different views of the globalPacketPool.
 Sometimes, interactions don't get accepted correctly, or there are confusing lagbacks.
 This is because systems and core both keep copies of the same data, and lag on some clients causes divergence.
+Your job is to fix this.
 
 ## Relevant stuff:
 - src/file1.py
