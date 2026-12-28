@@ -1351,7 +1351,15 @@ HANDOFF_GUIDELINES = """
 You are seeing this message because you called `handoff("", ready=False)`.
 This tool output will give you guidance for how to structure a good handoff document.
 
-The structure of your handoff text could look something like this:
+Handoff documents can vary a lot on a case-by-case basis.
+You should try to think to yourself:
+- "How to I preserve the original motivation, and prevent drift?"
+- "What does the future agent actually need to know?"
+
+It's important to use extremely clear english, avoid claudish, and for open-ended-problems:
+Be rather open, and encourage the agent to step back.
+
+For a more complex case, a handoff doc could look something like this:
 <handoff_structure>
 ## <task name>
 What task are we working on, what's the motivation for solving the task?
@@ -1360,18 +1368,19 @@ Include the bigger picture, and include the exact user's words if possible.
 Relevant files:
 (Bulletpoints of up to 5 relevant files/systems)
 
-Notes: ...
+Notes:
 (What's been done / notes, brief bulletpoints. Keep this very concise please.)
 
-Suggested direction: ...
+Suggested approach:
 [IMPORTANT: For this part, don't be overconfident. The new agent might discover a better/simpler solution, so you should encourage exploring new ideas / taking a step back.]
 </handoff_structure>
 
-And here's an example handoff:
+And here's an example handoff for the above structure, with fictional jargon/files:
 <example_handoff_1>
 ## Task: Fixing netcode buffer passing when lag is high
-There is an occasional race condition for syncBuffers with different views of the globalPacketPool.
-This is because they both keep copies of the data, and 
+There are occasional issues with syncBuffers that have different views of the globalPacketPool.
+Sometimes, interactions don't get accepted correctly, or there are confusing lagbacks.
+This is because systems and core both keep copies of the same data, and lag on some clients causes divergence.
 
 ## Relevant stuff:
 - src/file1.py
@@ -1383,15 +1392,16 @@ This is because they both keep copies of the data, and
 - fooSys and barSys is migrated and tested.
 - human says that voxelSys is not worth the complexity.
 
-## Suggested direction:
-We should consider refactoring 
+## Suggested approach:
+Consider adapting the other systems to use SSOTs instead of keeping their own buffers.
+Alternatively, could add handlers on preTick that attempt to compensate for the lag directly? (Only if SSOT is too hard)
 </example_handoff_1>
 
 Not all handoffs need to be complex and verbose.
-Example:
+Here's a more direct example:
 <example_handoff_2>
 The human requested a simpler solution to the buffering part.
-My work is in git work-tree, your job is to plan and finish it.
+My current work is in git work-tree, your job is to design and finish the remaining stuff.
 
 the human's original prompt was: "See teh skuService? adapt it to use dynamic bufs. currnently only supports static tags."
 
@@ -1399,6 +1409,14 @@ notes:
 - external.pollDynamic() is broken and unusable, (not our fault.) See `lib_foobar_leak` bead.
 - example.py has useful functions that we can generalize/adapt to this task
 </example_handoff_2>
+
+And some handoffs can be very small, if it's focused:
+<example_handoff_3>
+I just finished a big task (bead `my_bead`, see git work tree.)
+tests a.6 and a.7 are now failing.
+your task: diagnose the failing tests, and fix the tests or the code.
+No hacky fixes, refactor smartly if needed.
+</example_handoff_3>
 """
 
 
