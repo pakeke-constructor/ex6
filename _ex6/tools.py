@@ -1347,7 +1347,7 @@ def read_body(ctx: ex6.Context, file: str, name: str, line_numbers: bool = True)
 
 
 HANDOFF_GUIDELINES = """
-## HANDOFF TOOL GUIDELINES:
+# HANDOFF TOOL GUIDELINES:
 You are seeing this message because you called `handoff("", ready=False)`.
 This tool output will give you guidance for how to structure a good handoff document.
 
@@ -1438,7 +1438,7 @@ def handoff(ctx: ex6.Context, txt: str, ready: bool=False) -> str:
     tool-result: (Handoff tool guidelines: \\n ... \\n ...)
     cot: *great, now that I know the guidelines, lets me make a smart, focused handoff document:* ...
     tool-call: handoff("... (handoff text here)", ready=True)
-    # (handoff complete)
+    # (new agent recieves handoff message)
     ```
     """
     if not ready:
