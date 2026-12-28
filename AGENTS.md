@@ -142,6 +142,7 @@ Tools / agents:
 - _ex6/agents_sound.py - Freesound SFX sourcing agent; projects call `make_sound_agent(...)` (see `_plugin_examples/_example_sound.py`).
 - _ex6/tool_summaries.py - bash/powershell rows show a cheap-model summary (`bash [!] running tests`; `!` = changes things, `?` = read-only), stored in ctx.data
 - _ex6/scratch_memory.py - agent persistent memory: `edit_scratch_memory(search, replace, write_clear=False)` tool edits `SCRATCH_MEMORY.md` (project root, capped 10k tokens; search="" appends, write_clear=True replaces all), shown via `SCRATCH_MEMORY` system message. Contexts with the tool can't edit AGENTS.md (approve_tool handler: file tools + obvious shell writes)
+- _ex6/rm_guard.py - opt-in (`rm_guard.ENABLED = True` in a user plugin): blocks recursive deletes outside good directories (project, temp dir) when no human approves (yolo, headless). approve_tool handler; parses bash with tree-sitter and follows `cd`. Test cases at the bottom: `python -m _ex6.rm_guard`
 - _ex6/sigils.py - `;ssot`, `;git`, `;fast`, etc. in a prompt expand to `<user_reminder>` blocks on Enter (transform_user_prompt handler)
 
 Providers / models:
