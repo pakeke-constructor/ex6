@@ -1351,31 +1351,54 @@ HANDOFF_GUIDELINES = """
 You are seeing this message because you called `handoff("", ready=False)`.
 This tool output will give you guidance for how to structure a good handoff document.
 
-The structure of your output should look like this:
-
+The structure of your handoff text could look something like this:
 <handoff_structure>
-## Motivation / original prompt:
+## <task name>
 What task are we working on, what's the motivation for solving the task?
 Include the bigger picture, and include the exact user's words if possible.
 
-## Relevant files and functions: (brief bulletpoints. DO NOT be too verbose here)
-- read_file(src/file1.py)
-- read_file(tests/file1.py) # this file is big, only read lines 200-400
-- read_headers(src/db.py)
-- read_body(src/auth.py, get_auth)
+Relevant files:
+(Bulletpoints of up to 5 relevant files/systems)
 
-## What's been done:
-- (brief bulletpoints)
+Notes: ...
+(What's been done / notes, brief bulletpoints. Keep this very concise please.)
 
-## Notes: (concise notes; blockers, decisions, other relevant info)
-- (brief bulletpoints)
-
-## Suggested direction going forwards: (Also brief bulletpoints.)
+Suggested direction: ...
 [IMPORTANT: For this part, don't be overconfident. The new agent might discover a better/simpler solution, so you should encourage exploring new ideas / taking a step back.]
 </handoff_structure>
 
-When handing off, you MUST write out your handoff text in full before calling the tool.
-This usually catches any final mistakes, and gives you a chance to quickly adjust/optimize/condense the wording before the final send-off.
+And here's an example handoff:
+<example_handoff_1>
+## Task: Fixing netcode buffer passing when lag is high
+There is an occasional race condition for syncBuffers with different views of the globalPacketPool.
+This is because they both keep copies of the data, and 
+
+## Relevant stuff:
+- src/file1.py
+- tests/file1.py, lines 200-400
+- headers of src/db.py
+- NetPass system for syncing
+
+## Notes:
+- fooSys and barSys is migrated and tested.
+- human says that voxelSys is not worth the complexity.
+
+## Suggested direction:
+We should consider refactoring 
+</example_handoff_1>
+
+Not all handoffs need to be complex and verbose.
+Example:
+<example_handoff_2>
+The human requested a simpler solution to the buffering part.
+My work is in git work-tree, your job is to plan and finish it.
+
+the human's original prompt was: "See teh skuService? adapt it to use dynamic bufs. currnently only supports static tags."
+
+notes:
+- external.pollDynamic() is broken and unusable, (not our fault.) See `lib_foobar_leak` bead.
+- example.py has useful functions that we can generalize/adapt to this task
+</example_handoff_2>
 """
 
 
@@ -1395,7 +1418,7 @@ def handoff(ctx: ex6.Context, txt: str, ready: bool=False) -> str:
 
     tool-call: handoff("", ready=False)
     tool-result: (Handoff tool guidelines: \\n ... \\n ...)
-    cot: *great, now that I know the guidelines, lets draft a smart handoff document:* ...
+    cot: *great, now that I know the guidelines, lets me make a smart, focused handoff document:* ...
     tool-call: handoff("... (handoff text here)", ready=True)
     # (handoff complete)
     ```
