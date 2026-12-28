@@ -6,6 +6,7 @@ Closing an issue deletes its file (git keeps history), so a missing dep counts a
 '''
 
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -25,9 +26,12 @@ Description...
 ## Notes
 - 2026-12-03 14:02: progress, findings, close reason"""
 
+# `bd`: optional launcher on PATH that runs this file
+CLI = "bd" if shutil.which("bd") else f"python {Path(__file__).as_posix()}"
+
 BD_PROMPT = f"""<beads>
 Beads is our file-based task tracker: one markdown file per issue (task or plan) in `.beads/<id>.md`.
-`python {Path(__file__).as_posix()} ready|list|new name "Title"|sub parent-id "Title"`
+`{CLI} ready|list|new name "Title"|sub parent-id "Title"`
 - ready: unblocked open (not parked) issues by priority. Pick work from here.
 - list: all issues.
 - new: creates issue `.beads/<name>.md` and prints its path. Eg: `new buffers1 "..."` (This issue is called "buffers1"; Make sure the name is easy to type.)

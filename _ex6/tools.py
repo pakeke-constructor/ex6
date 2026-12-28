@@ -1418,6 +1418,9 @@ tests a.6 and a.7 are now failing.
 your task: diagnose the failing tests, and fix the tests or the code.
 No hacky fixes, refactor smartly if needed.
 </example_handoff_3>
+
+Either way, remember that the agent will have the exact same system-prompts as you, and remember to be focused and clear.
+Less is often better; don't cause drift.
 """
 
 
