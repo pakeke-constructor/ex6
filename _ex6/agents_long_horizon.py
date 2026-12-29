@@ -376,7 +376,10 @@ def horizon_loop(agents, pipeline, repo, base_branch):
         if repo.commit(base_branch).hexsha != base_sha:
             raise RuntimeError(f"{base_branch} moved outside the horizon loop")
         ready = beads.ready(root)
-        if not ready: return
+        if not ready:
+            problems = beads.problems(root)
+            if problems: raise RuntimeError("no ready beads: " + "; ".join(problems))
+            return
         bead = ready[0]
         t = f"Complete the following task-bead: ({bead['id']})\n\n{task_text(bead['path'])}"
 
@@ -402,7 +405,7 @@ HORIZON_LOCK = threading.Lock() # one loop at a time; they'd share _pending, wor
 
 
 def assert_horizon_valid(root):
-    assert beads.ready(root), "no ready beads"
+    assert beads.ready(root), "; ".join(["no ready beads", *beads.problems(root)])
 
 
 def default_agents(app, preset=OPUS):

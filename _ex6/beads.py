@@ -41,7 +41,7 @@ Output lines starting with `!` are problems: fix them.
 
 If the user asks to plan stuff, or if you want to plan, create an issue.
 Split big work into sub-issues; a parent is blocked until they're closed.
-status: open|in_progress|parked. priority: 0 (highest)..4. deps: ids that block this issue and its sub-issues.
+status: open|in_progress|parked (also parks sub-issues). priority: 0 (highest)..4. deps: ids that block this issue and its sub-issues.
 {FORMAT}
 
 Guidelines for writing a good issue:
@@ -78,23 +78,32 @@ def _all(root=None):
     return {p.stem: _load(p) for p in sorted(d.glob("*.md"))}
 
 
+def _lineage(b, beads):
+    """Ids of b's ancestors + b itself. deps and parked apply to everything below them."""
+    return [k for k in beads if (b["id"] + ".").startswith(k + ".")]
+
+
 def _blockers(b, beads):
-    deps = [d for d in b["deps"] if d in beads]
-    for k, parent in beads.items():
-        if b["id"].startswith(k + "."):
-            # skip parent's deps on its own sub-issues: inheriting those would deadlock
-            deps += [d for d in parent["deps"] if d in beads and not d.startswith(k + ".")]
+    # skip k's deps on its own sub-issues: inheriting those would deadlock
+    deps = [d for k in _lineage(b, beads) for d in beads[k]["deps"] if d in beads and not d.startswith(k + ".")]
     deps += [k for k in beads if k.startswith(b["id"] + ".")]
     return list(dict.fromkeys(deps))
 
 
-def _problems(beads):
+def problems(root=None):
+    """`!` lines for things that need fixing by hand, eg dependency cycles."""
+    beads = _all(root)
     out = []
     for k, b in beads.items():
         if not ID_RE.fullmatch(k):
             out.append(f"! .beads/{k}.md: bad name, issues must be made with `new`/`sub`")
         if "." in k and k.rsplit(".", 1)[0] not in beads:
             out.append(f"! {k}: parent {k.rsplit('.', 1)[0]} does not exist")
+    left = set(beads)
+    while free := {k for k in left if not left & set(_blockers(beads[k], beads))}:
+        left -= free
+    if left:
+        out.append(f"! dependency cycle, these can never be ready: {' '.join(sorted(left))}")
     return out
 
 
@@ -105,7 +114,8 @@ def _rank(b):
 def ready(root=None):
     """Unblocked, non-parked issues, highest priority first. root: repo dir (default cwd)."""
     beads = _all(root)
-    return sorted((b for b in beads.values() if b["status"] != "parked" and not _blockers(b, beads)), key=_rank)
+    parked = {k for k, b in beads.items() if b["status"] == "parked"}
+    return sorted((b for b in beads.values() if not parked & set(_lineage(b, beads)) and not _blockers(b, beads)), key=_rank)
 
 
 def _list(beads, shown):
@@ -116,7 +126,7 @@ def _list(beads, shown):
         if blk:
             s += f" (blocked by {' '.join(blk)})"
         lines.append(s)
-    return _problems(beads) + (lines or ["(none)"])
+    return problems() + (lines or ["(none)"])
 
 
 def _new(beads, bead_id, title):
