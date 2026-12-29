@@ -41,7 +41,7 @@ Output lines starting with `!` are problems: fix them.
 
 If the user asks to plan stuff, or if you want to plan, create an issue.
 Split big work into sub-issues; a parent is blocked until they're closed.
-status: open|in_progress|parked. priority: 0 (highest)..4. deps: ids that block this issue.
+status: open|in_progress|parked. priority: 0 (highest)..4. deps: ids that block this issue and its sub-issues.
 {FORMAT}
 
 Guidelines for writing a good issue:
@@ -80,8 +80,12 @@ def _all(root=None):
 
 def _blockers(b, beads):
     deps = [d for d in b["deps"] if d in beads]
+    for k, parent in beads.items():
+        if b["id"].startswith(k + "."):
+            # skip parent's deps on its own sub-issues: inheriting those would deadlock
+            deps += [d for d in parent["deps"] if d in beads and not d.startswith(k + ".")]
     deps += [k for k in beads if k.startswith(b["id"] + ".")]
-    return deps
+    return list(dict.fromkeys(deps))
 
 
 def _problems(beads):

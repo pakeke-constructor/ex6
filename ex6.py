@@ -172,15 +172,9 @@ def project_folder(owner: str, root: Optional[str] = None) -> Path:
 
 
 
-_tiktoken_enc = None
-
 def get_token_estimate(s: str) -> int:
-    """Local estimate (no network): o200k tokens."""
-    global _tiktoken_enc
-    if _tiktoken_enc is None:
-        import tiktoken
-        _tiktoken_enc = tiktoken.get_encoding("o200k_base")
-    return len(_tiktoken_enc.encode(s, disallowed_special=()))
+    """~4 chars per token. A real tokenizer (tiktoken) costs 75MB per ex6 process."""
+    return math.ceil(len(s) / 4)
 
 
 @dataclass(frozen=True)
@@ -1153,7 +1147,7 @@ class Context:
                 total += message._token_estimate[1]
 
             if self.pending_message:
-                total += math.ceil(len(self.pending_message.content + self.llm_cot) / 4)  # cheap: tokenizing a growing stream every frame is O(n^2)
+                total += get_token_estimate(self.pending_message.content + self.llm_cot)
             return total
 
     def is_token_count_estimate(self) -> bool:
