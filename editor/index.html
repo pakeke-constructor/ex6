@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
 <style>
+  @font-face { font-family: seti; src: url(seti/seti.woff); }
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; background: #1e1e1e; color: #ccc; font: 12px "Segoe UI", sans-serif; overflow: hidden; }
   #term { width: 50%; flex: none; overflow: hidden; }
@@ -12,23 +13,31 @@
   #views { flex: 1; min-height: 0; position: relative; }
   #views > div { position: absolute; inset: 0; display: none; }
   #views > div.active { display: block; }
-  #side { width: 240px; flex: none; overflow: auto; background: #252526; padding: 4px 0; user-select: none; }
+  #side { width: 240px; flex: none; overflow: auto; background: #252526; padding: 4px 0; user-select: none; scrollbar-color: #4f4f4f transparent; scrollbar-width: thin; }
   #side h4 { margin: 8px 8px 4px; font-size: 11px; color: #888; }
   #side details > div { margin-left: 12px; }
   .row, summary { padding: 1px 8px; white-space: nowrap; cursor: pointer; }
   .row:hover, summary:hover { background: #2a2d2e; }
   .row.active { background: #37373d; }
+  #side { outline: none; }
+  #side:focus .cursor { background: #04395e; }
+  #side.hidden { display: none; }
+  #ask { position: fixed; top: 22px; left: 50%; width: 600px; margin-left: -300px; z-index: 10; padding: 6px; background: #252526; border: 1px solid #454545; box-shadow: 0 4px 16px #000; }
+  #ask input { width: 100%; padding: 4px 6px; background: #3c3c3c; color: #ccc; border: 0; outline: none; font: inherit; }
+  #ask .picked { background: #04395e; }
   .st { display: inline-block; width: 20px; color: #e2c08d; }
+  .icon { display: inline-block; width: 18px; margin-left: -3px; font: 18px/16px seti; vertical-align: top; }
 </style>
 
-<div id="term"></div>
-<div id="split"></div>
+<div id="side" tabindex="-1"><h4>CHANGES</h4><div id="changes"></div><h4>FILES</h4><div id="files"></div></div>
 <div id="main">
   <div id="title"></div>
   <div id="views"><div id="text"></div><div id="diff"></div></div>
   <div id="status"><span id="vim"></span><span id="msg"></span></div>
 </div>
-<div id="side"><h4>CHANGES</h4><div id="changes"></div><h4>FILES</h4><div id="files"></div></div>
+<div id="split"></div>
+<div id="term"></div>
+<div id="ask" hidden><div id="question"></div><input spellcheck="false"><div id="answers"></div></div>
 
 <!-- xterm before Monaco's AMD loader, else they register as AMD modules -->
 <script src="node_modules/@xterm/xterm/lib/xterm.js"></script>
@@ -38,11 +47,11 @@
 <script>
 const $ = id => document.getElementById(id)
 const FONT = {fontFamily: 'Consolas, monospace', fontSize: 10}
-let api
+let api, term
 
 // --- terminal (ex6) ---
 async function runTerminal() {
-  const term = new Terminal({...FONT, theme: {background: '#1e1e1e'}, windowsPty: {backend: 'conpty', buildNumber: 22621}})
+  term = new Terminal({...FONT, theme: {background: '#1e1e1e'}, windowsPty: {backend: 'conpty', buildNumber: 22621}})
   const fit = new FitAddon.FitAddon()
   term.loadAddon(fit)
   term.open($('term'))
@@ -56,6 +65,11 @@ async function runTerminal() {
       return false
     }
     return e.key !== 'v'  // the browser pastes
+  })
+  term.parser.registerOscHandler(6006, data => {  // sent by ex6's _ex6/editor.py
+    const {cmd, ...args} = JSON.parse(data)
+    attempt(() => ex6Commands[cmd](args))
+    return true
   })
 
   let running = false, restart
@@ -79,9 +93,17 @@ async function runTerminal() {
   }
 }
 
+const ex6Commands = {
+  async open({path, line, diff}) {
+    const file = await api.relative(path)
+    await update()
+    await open(file, diff && status.changes.some(c => c[1] === file) ? 'diff' : 'text', line)
+  },
+}
+
 $('split').onpointerdown = e => {
   $('split').setPointerCapture(e.pointerId)
-  $('split').onpointermove = e => $('term').style.width = e.clientX + 'px'
+  $('split').onpointermove = e => $('term').style.width = innerWidth - e.clientX + 'px'
   $('split').onpointerup = () => $('split').onpointermove = null
 }
 
@@ -92,16 +114,21 @@ let current = null, view = 'text', textEditor, diffEditor, vim
 const isDirty = doc => doc.model.getAlternativeVersionId() !== doc.saved
 const activeEditor = () => view === 'text' ? textEditor : diffEditor.getModifiedEditor()
 const say = text => $('msg').textContent = text
+const attempt = async fn => { try { await fn() } catch (e) { say(e.message) } }
 
-function setDiskText(doc, text) {
+function setDiskText(doc, text, undoable) {
   doc.base = text
   const state = activeEditor().saveViewState()
-  doc.model.setValue(text ?? '')
+  if (undoable) {
+    doc.model.pushStackElement()
+    doc.model.pushEditOperations(null, [{range: doc.model.getFullModelRange(), text: text ?? ''}], () => null)
+    doc.model.pushStackElement()
+  } else doc.model.setValue(text ?? '')
   doc.saved = doc.model.getAlternativeVersionId()
   if (docs[current] === doc) activeEditor().restoreViewState(state)
 }
 
-async function open(path, newView) {
+async function open(path, newView, line) {
   const r = docs[path] ? null : await api.read(path)
   if (r?.binary) return say(`${path}: binary file`)
   if (!docs[path]) {
@@ -109,7 +136,7 @@ async function open(path, newView) {
     const model = monaco.editor.createModel(r.text ?? '', undefined, uri)
     const head = monaco.editor.createModel(r.head, model.getLanguageId())
     docs[path] = {model, head, headText: r.head, base: r.text, saved: model.getAlternativeVersionId()}
-    model.onDidChangeContent(() => setTimeout(showState))
+    model.onDidChangeContent(() => scheduleSave(path))
   }
   const doc = docs[path]
   current = path
@@ -123,60 +150,131 @@ async function open(path, newView) {
   vim?.dispose()
   vim = MonacoVim.initVimMode(activeEditor(), $('vim'))
   activeEditor().focus()
+  if (line) {
+    activeEditor().setPosition({lineNumber: line, column: 1})
+    activeEditor().revealLineInCenter(line)
+  }
   await refresh()
-  showState()
+  showCurrent()
 }
 
-// Agents edit files under us: reload clean docs, never touch unsaved edits.
+// Save and forget a file that's about to be renamed or deleted.
+async function closeDoc(path) {
+  const doc = docs[path]
+  if (!doc) return
+  while (doc.saving) await new Promise(resolve => setTimeout(resolve, 20))
+  await save(path)
+  if (isDirty(doc)) throw new Error(`${path} has unsaved edits`)
+  clearTimeout(doc.timer)
+  delete docs[path]
+  if (current === path) {
+    const before = document.activeElement
+    current = null
+    vim.dispose()  // focuses the editor
+    vim = null
+    textEditor.setModel(null)
+    diffEditor.setModel(null)
+    for (const id of ['text', 'diff']) $(id).classList.remove('active')
+    before.focus()
+  }
+  doc.model.dispose()
+  doc.head.dispose()
+}
+
+// Agents edit files under us: reload clean docs. save() handles docs with unsaved edits.
 async function refresh() {
   const path = current, doc = docs[path]
   if (!doc) return
   const base = doc.base
   const r = await api.read(path)
-  if (r.binary) return
+  if (r.binary || current !== path || docs[path] !== doc) return
   if (r.head !== doc.headText) doc.head.setValue(doc.headText = r.head)
   activeEditor().updateOptions({readOnly: r.text === null && !isDirty(doc)})
   if (r.text === doc.base || doc.base !== base) return  // unchanged, or saved while we were reading
-  if (isDirty(doc)) say('changed on disk since you started editing')
-  else setDiskText(doc, r.text)
+  if (!isDirty(doc) && !doc.saving) setDiskText(doc, r.text)
 }
 
-async function save() {
-  const path = current, doc = docs[path]
-  if (!doc || !isDirty(doc)) return
+// --- autosave: shortly after typing stops ---
+function scheduleSave(path) {
+  const doc = docs[path]
+  clearTimeout(doc.timer)
+  doc.timer = setTimeout(() => save(path), 300)
+  setTimeout(reportDirty)
+}
+
+async function save(path) {
+  const doc = docs[path]
+  if (doc.saving || !isDirty(doc)) return
+  doc.saving = true  // one at a time: an overlapping save would see ours as a conflict
   const version = doc.model.getAlternativeVersionId()
   const text = doc.model.getValue(undefined, true)
   try {
     const r = await api.save(path, text, doc.base)
     if ('conflict' in r) {
-      doc.base = r.conflict
-      return say('NOT saved: changed on disk. Save again to overwrite')
+      setDiskText(doc, r.conflict, true)
+      say(r.conflict === null ? `${path}: deleted on disk` : `${path}: changed on disk while you typed, reloaded. Undo brings your version back`)
+    } else {
+      doc.base = text
+      doc.saved = version
+      say('')
     }
-    doc.base = text
-    doc.saved = version
-    say('saved')
-  } catch (e) { say(`NOT saved: ${e.message}`) }
-  showState()
+  } catch (e) { say(`${path}: NOT saved, retrying: ${e.message}`) }
+  doc.saving = false
+  if (isDirty(doc)) scheduleSave(path)  // failed, or edited meanwhile
+  reportDirty()
+}
+
+// python asks before closing the window on unsaved edits
+let wasDirty = false
+function reportDirty() {
+  const dirty = Object.values(docs).some(isDirty)
+  if (wasDirty !== dirty) api.set_dirty(wasDirty = dirty)
 }
 
 // --- side bar ---
 let status = {changes: [], files: []}, statusJson = ''
 const openDirs = new Set()
-let wasDirty = false
+
+// VS Code's file icons (seti/ is copied from its theme-seti extension)
+let icons
+
+async function loadIcons() {
+  icons = await (await fetch('seti/vs-seti-icon-theme.json')).json()
+  const {fileExtensions, fileNames, languageIds} = icons
+  // VS Code finds common types (py, md, js) by language, so add each language's extensions
+  for (const {id, extensions = [], filenames = []} of monaco.languages.getLanguages()) {
+    const icon = languageIds[id === 'shell' ? 'shellscript' : id]
+    for (const ext of extensions) fileExtensions[ext.slice(1).toLowerCase()] ??= icon
+    for (const name of filenames) fileNames[name.toLowerCase()] ??= icon
+  }
+  fileExtensions.gitignore = languageIds.ignore
+}
+
+function fileIcon(path) {
+  const name = path.split('/').pop().toLowerCase()
+  const parts = name.split('.')
+  let id = icons.fileNames[name]
+  for (let i = 1; i < parts.length; i++) id ??= icons.fileExtensions[parts.slice(i).join('.')]  // longest first
+  const {fontCharacter, fontColor} = icons.iconDefinitions[id ?? icons.file]
+  const el = document.createElement('span')
+  el.className = 'icon'
+  el.textContent = String.fromCharCode(parseInt(fontCharacter.slice(1), 16))
+  el.style.color = fontColor
+  return el
+}
 
 function fileRow(path, label, view, st) {
   const row = document.createElement('div')
   row.className = 'row'
   row.title = path
   row.dataset.path = path
-  row.dataset.label = label
   if (st) {
     const mark = document.createElement('span')
     mark.className = 'st'
     mark.textContent = st === '??' ? 'U' : st
     row.append(mark)
   }
-  row.append(document.createElement('span'))
+  row.append(fileIcon(path), label)
   row.onclick = () => open(path, view)
   return row
 }
@@ -193,12 +291,13 @@ function renderTree(parent, files, prefix) {
   for (const [dir, inside] of dirs) {
     const el = document.createElement('details'), name = document.createElement('summary'), body = document.createElement('div')
     name.textContent = dir.slice(prefix.length, -1)
+    name.dataset.path = dir
     el.append(name, body)
     el.ontoggle = () => {
       if (el.open) openDirs.add(dir)
       else openDirs.delete(dir)
       body.replaceChildren()
-      if (el.open) { renderTree(body, inside, dir); showState() }
+      if (el.open) { renderTree(body, inside, dir); showCurrent() }
     }
     el.open = openDirs.has(dir)
     parent.append(el)
@@ -206,32 +305,241 @@ function renderTree(parent, files, prefix) {
   parent.append(...here)
 }
 
-function showState() {
-  const dirty = Object.keys(docs).filter(p => isDirty(docs[p]))
-  for (const row of document.querySelectorAll('.row')) {
-    const mark = dirty.includes(row.dataset.path) ? ' ●' : ''
-    row.lastChild.textContent = row.dataset.label + mark
+function showCurrent() {
+  for (const row of sideRows()) {
     row.classList.toggle('active', row.dataset.path === current)
+    row.classList.toggle('cursor', rowKey(row) === cursor)
   }
-  $('title').textContent = current ? current + (dirty.includes(current) ? ' ●' : '') : ''
-  if (wasDirty !== dirty.length > 0) api.set_dirty(wasDirty = dirty.length > 0)
+  $('title').textContent = current ?? ''
+}
+
+async function update() {
+  const next = await api.status(), json = JSON.stringify(next)
+  if (json === statusJson) return
+  status = next
+  statusJson = json
+  $('changes').replaceChildren(...status.changes.map(([st, path]) => fileRow(path, path, 'diff', st)))
+  $('files').replaceChildren()
+  renderTree($('files'), status.files, '')
+  showCurrent()
 }
 
 async function poll() {
-  try {
-    const next = await api.status(), json = JSON.stringify(next)
-    if (json !== statusJson) {
-      status = next
-      statusJson = json
-      $('changes').replaceChildren(...status.changes.map(([st, path]) => fileRow(path, path, 'diff', st)))
-      $('files').replaceChildren()
-      renderTree($('files'), status.files, '')
-      showState()
-    }
-    await refresh()
-  } catch (e) { say(e.message) }
+  await attempt(async () => { await update(); await refresh() })
   setTimeout(poll, 1000)
 }
+
+// --- side bar keys: vim-like, counts work (3j) ---
+let cursor = null  // rowKey of the selected row. Rows are rebuilt all the time, so don't hold on to elements
+
+const sideRows = () => [...document.querySelectorAll('#side .row, #side summary')]
+const isDir = row => row.dataset.path.endsWith('/')
+const inFiles = row => $('files').contains(row)
+const rowKey = row => (inFiles(row) ? 'files:' : 'changes:') + row.dataset.path
+
+function cursorRow() {
+  const rows = sideRows()
+  return rows.find(r => rowKey(r) === cursor) ?? rows.find(r => r.dataset.path === current) ?? rows[0]
+}
+
+function setCursor(row) {
+  cursor = row ? rowKey(row) : null
+  row?.scrollIntoView({block: 'nearest'})
+  showCurrent()
+}
+
+function moveCursor(n) {
+  const rows = sideRows()
+  const i = rows.indexOf(cursorRow()) + n
+  setCursor(rows[Math.max(0, Math.min(rows.length - 1, i))])
+}
+
+function fold() {
+  const row = cursorRow()
+  if (isDir(row) && row.parentElement.open) return row.parentElement.open = false
+  const dir = (isDir(row) ? row.parentElement : row).parentElement.closest('#files details')
+  if (dir) setCursor(dir.firstChild)
+}
+
+function unfold() {
+  const row = cursorRow()
+  if (!isDir(row)) row.click()
+  else if (row.parentElement.open) moveCursor(1)
+  else row.parentElement.open = true
+}
+
+// Put the cursor on a file that was just created, opening its folders.
+async function revealNew(path) {
+  for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) openDirs.add(path.slice(0, i + 1))
+  cursor = 'files:' + path
+  await update()
+}
+
+async function newFile() {
+  const row = cursorRow()
+  const dir = inFiles(row) ? row.dataset.path.replace(/[^/]*$/, '') : ''
+  const path = await ask('New file', dir)
+  if (!path || path === dir) return
+  await api.create(path)
+  await revealNew(path)
+  await open(path, 'text')
+}
+
+function selectedFile() {
+  const row = cursorRow()
+  if (inFiles(row) && !isDir(row)) return row.dataset.path
+  say('only works on a file under FILES')
+}
+
+async function renameFile() {
+  const old = selectedFile()
+  const path = old && await ask('Rename', old)
+  if (!path || path === old) return
+  const reopen = current === old
+  await closeDoc(old)
+  await api.rename(old, path)
+  await revealNew(path)
+  if (reopen) await open(path, 'text')
+}
+
+async function deleteFile() {
+  const path = selectedFile()
+  if (!path) return
+  const rows = sideRows(), i = rows.indexOf(cursorRow())
+  await closeDoc(path)
+  await api.delete(path)
+  setCursor(rows[i + 1] ?? rows[i - 1])
+  await update()
+  say(`${path}: moved to recycle bin`)
+}
+
+const SIDE_KEYS = {
+  j: n => moveCursor(n), '<ArrowDown>': n => moveCursor(n), '<C-d>': n => moveCursor(15 * n),
+  k: n => moveCursor(-n), '<ArrowUp>': n => moveCursor(-n), '<C-u>': n => moveCursor(-15 * n),
+  gg: () => moveCursor(-Infinity), G: () => moveCursor(Infinity),
+  h: fold, '<ArrowLeft>': fold, l: unfold, '<ArrowRight>': unfold,
+  '<Enter>': () => cursorRow().click(),
+  a: newFile, r: renameFile, dd: deleteFile,
+}
+let sideKeys = ''  // typed so far
+
+$('side').addEventListener('keydown', e => {
+  if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return
+  e.preventDefault()
+  sideKeys += e.ctrlKey ? `<C-${e.key}>` : e.key.length > 1 ? `<${e.key}>` : e.key
+  const [, count, seq] = sideKeys.match(/^([1-9]\d*)?(.*)$/)
+  if (Object.keys(SIDE_KEYS).some(k => k !== seq && k.startsWith(seq))) return  // wait for the rest
+  sideKeys = ''
+  if (SIDE_KEYS[seq] && cursorRow()) attempt(() => SIDE_KEYS[seq](+(count ?? 1)))
+})
+$('side').addEventListener('click', e => {
+  const row = e.target.closest('.row, summary')
+  if (row) setCursor(row)
+  if (row && isDir(row)) $('side').focus()  // not the summary: it's gone after the next update
+})
+
+// --- ask: one-line input on top of the window, for paths and file search ---
+let closeAsk = null
+
+// Resolves to the typed text, or with `files` to the picked file. null if cancelled.
+function ask(question, text, files) {
+  const input = $('ask').querySelector('input'), before = document.activeElement
+  let found = [], picked = 0
+
+  function show() {
+    $('answers').replaceChildren(...found.map(f => fileRow(f, f, 'text')))
+    $('answers').childNodes.forEach((row, i) => {
+      row.classList.toggle('picked', i === picked)
+      row.onclick = null
+      row.onmousedown = e => { e.preventDefault(); closeAsk(found[i]) }
+    })
+  }
+  function search() {
+    found = files ? fuzzy(files, input.value).slice(0, 15) : []
+    picked = 0
+    show()
+  }
+  function pick(step) {
+    picked = Math.max(0, Math.min(found.length - 1, picked + step))
+    show()
+  }
+
+  $('question').textContent = question
+  $('ask').hidden = false
+  input.value = text
+  input.focus()
+  search()
+  return new Promise(resolve => {
+    closeAsk = result => {
+      closeAsk = null
+      $('ask').hidden = true
+      before.focus()
+      resolve(result)
+    }
+    input.oninput = search
+    input.onblur = () => closeAsk?.(null)
+    input.onkeydown = e => {
+      const key = (e.ctrlKey ? 'C-' : '') + e.key
+      if (key === 'Escape') closeAsk(null)
+      else if (key === 'Enter') closeAsk(files ? found[picked] ?? null : input.value.trim())
+      else if (['ArrowDown', 'C-n', 'C-j'].includes(key)) pick(1)
+      else if (['ArrowUp', 'C-p', 'C-k'].includes(key)) pick(-1)
+      else return
+      e.preventDefault()
+    }
+  })
+}
+
+// Files containing the query's letters in order. Best first: in the file name, in the path, scattered.
+function fuzzy(files, query) {
+  query = query.toLowerCase().replaceAll(' ', '')
+  const found = []
+  for (const file of files) {
+    const path = file.toLowerCase(), name = path.split('/').pop()
+    let at = -1
+    for (const c of query) if ((at = path.indexOf(c, at + 1)) < 0) break
+    if (query && at < 0) continue
+    const rank = name.startsWith(query) ? 0 : name.includes(query) ? 1 : path.includes(query) ? 2 : 3
+    found.push([rank, file])
+  }
+  return found.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).map(([, file]) => file)
+}
+
+// --- global keys: work in every pane and mode, so always with a modifier ---
+function focusPane(pane) {
+  if (pane === 'term') return term.focus()
+  if (pane === 'main') return activeEditor().focus()
+  $('side').focus()
+  setCursor(cursorRow())
+}
+
+function moveFocus(step) {
+  const panes = ['side', 'main', 'term'].filter(p => p === 'side' ? !$('side').classList.contains('hidden') : p === 'term' || current)
+  const at = panes.findIndex(p => $(p).contains(document.activeElement))
+  focusPane(panes[Math.max(0, Math.min(panes.length - 1, at + step))])
+}
+
+const GLOBAL_KEYS = {
+  'A-h': () => moveFocus(-1),
+  'A-l': () => moveFocus(1),
+  'A-b': () => {
+    if ($('side').contains(document.activeElement)) moveFocus(1)
+    $('side').classList.toggle('hidden')
+  },
+  'C-p': async () => {
+    const path = await ask('Open file', '', status.files)
+    if (path) await open(path, 'text')
+  },
+}
+
+addEventListener('keydown', e => {
+  if (closeAsk) return
+  const fn = GLOBAL_KEYS[(e.ctrlKey ? 'C-' : '') + (e.altKey ? 'A-' : '') + (e.shiftKey ? 'S-' : '') + e.key.toLowerCase()]
+  if (!fn) return
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  attempt(fn)
+}, true)
 
 // --- boot ---
 require.config({paths: {vs: 'node_modules/monaco-editor/min/vs', 'monaco-vim': 'node_modules/monaco-vim/dist/monaco-vim.umd'}})
@@ -246,13 +554,8 @@ require(['vs/editor/editor.main', 'monaco-vim'], async (_, MonacoVim) => {
   textEditor = monaco.editor.create($('text'), {...options, model: null})
   diffEditor = monaco.editor.createDiffEditor($('diff'), {...options, ignoreTrimWhitespace: false, hideUnchangedRegions: {enabled: true}})
   const {Vim} = MonacoVim.VimMode
-  Vim.defineEx('write', 'w', save)
   for (const [lhs, rhs] of await api.insert_remaps()) Vim.map(lhs, rhs, 'insert')
-  addEventListener('keydown', e => {
-    if (!e.ctrlKey || e.key !== 's' || $('term').contains(e.target)) return
-    e.preventDefault()
-    save()
-  }, true)
+  await loadIcons()
   poll()
   runTerminal()
 })

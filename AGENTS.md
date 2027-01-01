@@ -161,6 +161,7 @@ UI / commands:
 - _ex6/z_highlight_markdown.py - output_renderer: markdown highlighting
 - _ex6/z_render_system_prompts.py - output_renderer: collapses system messages into a preview; first one also lists tools + schema token cost
 - _ex6/profiler.py - Profiling. Use this if you want to benchmark.
+- _ex6/editor.py - ex6 -> editor window channel; only active inside `editor/editor.py` (`EX6_EDITOR` env var). `send(app, cmd, **args)` runs `ex6Commands[cmd]` in `editor/index.html`; `open_file(app, path, line, diff)`. `e` shows the agent's last edited file (`2e`: the one before), `/open path [line]`
 - _ex6/clipboard_clean.py - daemon thread: while the TUI runs, collapses padding-space runs in copied text (keeps indentation). Opt out: `clipboard_clean.ENABLED = False`
 
 Not loaded (underscore-prefixed):
