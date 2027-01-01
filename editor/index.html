@@ -1,0 +1,259 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; background: #1e1e1e; color: #ccc; font: 12px "Segoe UI", sans-serif; overflow: hidden; }
+  #term { width: 50%; flex: none; overflow: hidden; }
+  #split { width: 4px; flex: none; background: #333; cursor: col-resize; }
+  #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #title, #status { height: 22px; padding: 3px 8px; flex: none; white-space: pre; overflow: hidden; }
+  #status { display: flex; gap: 16px; }
+  #views { flex: 1; min-height: 0; position: relative; }
+  #views > div { position: absolute; inset: 0; display: none; }
+  #views > div.active { display: block; }
+  #side { width: 240px; flex: none; overflow: auto; background: #252526; padding: 4px 0; user-select: none; }
+  #side h4 { margin: 8px 8px 4px; font-size: 11px; color: #888; }
+  #side details > div { margin-left: 12px; }
+  .row, summary { padding: 1px 8px; white-space: nowrap; cursor: pointer; }
+  .row:hover, summary:hover { background: #2a2d2e; }
+  .row.active { background: #37373d; }
+  .st { display: inline-block; width: 20px; color: #e2c08d; }
+</style>
+
+<div id="term"></div>
+<div id="split"></div>
+<div id="main">
+  <div id="title"></div>
+  <div id="views"><div id="text"></div><div id="diff"></div></div>
+  <div id="status"><span id="vim"></span><span id="msg"></span></div>
+</div>
+<div id="side"><h4>CHANGES</h4><div id="changes"></div><h4>FILES</h4><div id="files"></div></div>
+
+<!-- xterm before Monaco's AMD loader, else they register as AMD modules -->
+<script src="node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
+<script src="node_modules/monaco-editor/min/vs/loader.js"></script>
+<script>
+const $ = id => document.getElementById(id)
+const FONT = {fontFamily: 'Consolas, monospace', fontSize: 10}
+let api
+
+// --- terminal (ex6) ---
+async function runTerminal() {
+  const term = new Terminal({...FONT, theme: {background: '#1e1e1e'}, windowsPty: {backend: 'conpty', buildNumber: 22621}})
+  const fit = new FitAddon.FitAddon()
+  term.loadAddon(fit)
+  term.open($('term'))
+  term.loadAddon(new WebglAddon.WebglAddon())
+  fit.fit()
+  term.attachCustomKeyEventHandler(e => {
+    if (!e.ctrlKey || e.altKey) return true
+    if (e.key === 'c' && term.hasSelection()) {  // copy
+      if (e.type === 'keydown') { navigator.clipboard.writeText(term.getSelection()); term.clearSelection() }
+      e.preventDefault()
+      return false
+    }
+    return e.key !== 'v'  // the browser pastes
+  })
+
+  let running = false, restart
+  // one write at a time: bridge calls run on separate threads, so they could overtake each other
+  let writes = Promise.resolve()
+  term.onData(data => {
+    if (running) writes = writes.then(() => api.term_write(data)).catch(() => {})
+    else restart?.()
+  })
+  term.onResize(({cols, rows}) => running && api.term_resize(cols, rows))
+  new ResizeObserver(() => fit.fit()).observe($('term'))
+  term.focus()
+  while (true) {
+    await api.term_start(term.cols, term.rows)
+    running = true
+    for (let data; (data = await api.term_read()) !== null;) term.write(data)
+    running = false
+    term.write('\r\n[ex6 exited. Press a key to restart]\r\n')
+    await new Promise(resolve => restart = resolve)
+    term.reset()
+  }
+}
+
+$('split').onpointerdown = e => {
+  $('split').setPointerCapture(e.pointerId)
+  $('split').onpointermove = e => $('term').style.width = e.clientX + 'px'
+  $('split').onpointerup = () => $('split').onpointermove = null
+}
+
+// --- documents: one per opened file, shared by the text and diff views ---
+const docs = {}  // path -> {model, head, base: text on disk (null: no file), saved: model version that equals base}
+let current = null, view = 'text', textEditor, diffEditor, vim
+
+const isDirty = doc => doc.model.getAlternativeVersionId() !== doc.saved
+const activeEditor = () => view === 'text' ? textEditor : diffEditor.getModifiedEditor()
+const say = text => $('msg').textContent = text
+
+function setDiskText(doc, text) {
+  doc.base = text
+  const state = activeEditor().saveViewState()
+  doc.model.setValue(text ?? '')
+  doc.saved = doc.model.getAlternativeVersionId()
+  if (docs[current] === doc) activeEditor().restoreViewState(state)
+}
+
+async function open(path, newView) {
+  const r = docs[path] ? null : await api.read(path)
+  if (r?.binary) return say(`${path}: binary file`)
+  if (!docs[path]) {
+    const uri = monaco.Uri.file('/' + path)
+    const model = monaco.editor.createModel(r.text ?? '', undefined, uri)
+    const head = monaco.editor.createModel(r.head, model.getLanguageId())
+    docs[path] = {model, head, headText: r.head, base: r.text, saved: model.getAlternativeVersionId()}
+    model.onDidChangeContent(() => setTimeout(showState))
+  }
+  const doc = docs[path]
+  current = path
+  view = newView
+  say('')
+  $('text').classList.toggle('active', view === 'text')
+  $('diff').classList.toggle('active', view === 'diff')
+  if (view === 'text') textEditor.setModel(doc.model)
+  else diffEditor.setModel({original: doc.head, modified: doc.model})
+  textEditor.updateOptions({wordWrap: doc.model.getLanguageId() === 'markdown' ? 'on' : 'off'})
+  vim?.dispose()
+  vim = MonacoVim.initVimMode(activeEditor(), $('vim'))
+  activeEditor().focus()
+  await refresh()
+  showState()
+}
+
+// Agents edit files under us: reload clean docs, never touch unsaved edits.
+async function refresh() {
+  const path = current, doc = docs[path]
+  if (!doc) return
+  const base = doc.base
+  const r = await api.read(path)
+  if (r.binary) return
+  if (r.head !== doc.headText) doc.head.setValue(doc.headText = r.head)
+  activeEditor().updateOptions({readOnly: r.text === null && !isDirty(doc)})
+  if (r.text === doc.base || doc.base !== base) return  // unchanged, or saved while we were reading
+  if (isDirty(doc)) say('changed on disk since you started editing')
+  else setDiskText(doc, r.text)
+}
+
+async function save() {
+  const path = current, doc = docs[path]
+  if (!doc || !isDirty(doc)) return
+  const version = doc.model.getAlternativeVersionId()
+  const text = doc.model.getValue(undefined, true)
+  try {
+    const r = await api.save(path, text, doc.base)
+    if ('conflict' in r) {
+      doc.base = r.conflict
+      return say('NOT saved: changed on disk. Save again to overwrite')
+    }
+    doc.base = text
+    doc.saved = version
+    say('saved')
+  } catch (e) { say(`NOT saved: ${e.message}`) }
+  showState()
+}
+
+// --- side bar ---
+let status = {changes: [], files: []}, statusJson = ''
+const openDirs = new Set()
+let wasDirty = false
+
+function fileRow(path, label, view, st) {
+  const row = document.createElement('div')
+  row.className = 'row'
+  row.title = path
+  row.dataset.path = path
+  row.dataset.label = label
+  if (st) {
+    const mark = document.createElement('span')
+    mark.className = 'st'
+    mark.textContent = st === '??' ? 'U' : st
+    row.append(mark)
+  }
+  row.append(document.createElement('span'))
+  row.onclick = () => open(path, view)
+  return row
+}
+
+function renderTree(parent, files, prefix) {
+  const dirs = new Map(), here = []
+  for (const f of files) {
+    const rest = f.slice(prefix.length), slash = rest.indexOf('/')
+    if (slash < 0) { here.push(fileRow(f, rest, 'text')); continue }
+    const dir = prefix + rest.slice(0, slash + 1)
+    if (!dirs.has(dir)) dirs.set(dir, [])
+    dirs.get(dir).push(f)
+  }
+  for (const [dir, inside] of dirs) {
+    const el = document.createElement('details'), name = document.createElement('summary'), body = document.createElement('div')
+    name.textContent = dir.slice(prefix.length, -1)
+    el.append(name, body)
+    el.ontoggle = () => {
+      if (el.open) openDirs.add(dir)
+      else openDirs.delete(dir)
+      body.replaceChildren()
+      if (el.open) { renderTree(body, inside, dir); showState() }
+    }
+    el.open = openDirs.has(dir)
+    parent.append(el)
+  }
+  parent.append(...here)
+}
+
+function showState() {
+  const dirty = Object.keys(docs).filter(p => isDirty(docs[p]))
+  for (const row of document.querySelectorAll('.row')) {
+    const mark = dirty.includes(row.dataset.path) ? ' ●' : ''
+    row.lastChild.textContent = row.dataset.label + mark
+    row.classList.toggle('active', row.dataset.path === current)
+  }
+  $('title').textContent = current ? current + (dirty.includes(current) ? ' ●' : '') : ''
+  if (wasDirty !== dirty.length > 0) api.set_dirty(wasDirty = dirty.length > 0)
+}
+
+async function poll() {
+  try {
+    const next = await api.status(), json = JSON.stringify(next)
+    if (json !== statusJson) {
+      status = next
+      statusJson = json
+      $('changes').replaceChildren(...status.changes.map(([st, path]) => fileRow(path, path, 'diff', st)))
+      $('files').replaceChildren()
+      renderTree($('files'), status.files, '')
+      showState()
+    }
+    await refresh()
+  } catch (e) { say(e.message) }
+  setTimeout(poll, 1000)
+}
+
+// --- boot ---
+require.config({paths: {vs: 'node_modules/monaco-editor/min/vs', 'monaco-vim': 'node_modules/monaco-vim/dist/monaco-vim.umd'}})
+define('monaco-editor/esm/vs/editor/editor.api', ['vs/editor/editor.main'], () => window.monaco)
+const bridge = new Promise(resolve => window.pywebview?.api?.status ? resolve() : addEventListener('pywebviewready', resolve))
+
+require(['vs/editor/editor.main', 'monaco-vim'], async (_, MonacoVim) => {
+  window.MonacoVim = MonacoVim
+  await bridge
+  api = pywebview.api
+  const options = {...FONT, theme: 'vs-dark', automaticLayout: true, minimap: {enabled: false}, quickSuggestions: false, renderValidationDecorations: 'off', scrollBeyondLastLine: false}
+  textEditor = monaco.editor.create($('text'), {...options, model: null})
+  diffEditor = monaco.editor.createDiffEditor($('diff'), {...options, ignoreTrimWhitespace: false, hideUnchangedRegions: {enabled: true}})
+  const {Vim} = MonacoVim.VimMode
+  Vim.defineEx('write', 'w', save)
+  for (const [lhs, rhs] of await api.insert_remaps()) Vim.map(lhs, rhs, 'insert')
+  addEventListener('keydown', e => {
+    if (!e.ctrlKey || e.key !== 's' || $('term').contains(e.target)) return
+    e.preventDefault()
+    save()
+  }, true)
+  poll()
+  runTerminal()
+})
+</script>
