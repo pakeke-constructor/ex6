@@ -11,6 +11,7 @@ import os
 import time
 import base64
 import uuid
+from _ex6 import models
 from _ex6.provider_util import draw_usage, log_invoke, record_usage
 
 
@@ -218,7 +219,7 @@ def _codex_stream(app, **kw):
         return start(_refresh_codex_token(access_token, app.debug_print))
 
 
-IMAGE_MODEL = "gpt-5.6-terra"  # drives the image_generation tool; any Codex model works
+IMAGE_MODEL = models.TERRA_LATEST.removeprefix("openai/")  # drives the image_generation tool; any Codex model works
 _IMAGE_FORMATS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
 
 
