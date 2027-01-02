@@ -60,7 +60,7 @@ def btw(tui, query: str):
     if not ctx or not query: return
     sub = ctx.fork(f"{ctx.name}.btw{uuid.uuid4().hex[:3]}")
     sub.ephemeral = True
-    sub.invoke(BTW_PROMPT.format(query=query))
+    sub.invoke(BTW_PROMPT.format(query=query), origin="Human")
     tui.add_context(sub)
     tui.current = sub
 

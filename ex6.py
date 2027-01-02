@@ -599,6 +599,7 @@ class Message:
     provider_state: Optional[dict] = None  # opaque provider data to replay on later turns (encrypted reasoning etc); {"provider": name, ...}
     overview: Optional[str] = None  # short label (system prompt previews)
     attachments: dict[str, Attachment] = field(default_factory=dict)
+    origin: Literal["Human", "Bot", "Unknown"] = "Bot"  # who wrote it. Human = submitted through an input box (ex6, or a game's ex6gui)
     _snapshot: Optional[str] = field(default=None, repr=False) # Snapshot ensures caching holds when we have callable messages with dynamic content
     _current_tokens: Optional[int] = field(default=None, repr=False)
     _token_estimate: Optional[tuple] = field(default=None, repr=False, compare=False)  # (text, count): agent list counts every frame
@@ -1178,7 +1179,7 @@ class Context:
             if self.app.tui:
                 self.app.dispatch_command(self.app.tui, value.text)
         elif not self.is_running():
-            self.invoke(value.text, attachments=value.attachments)
+            self.invoke(value.text, attachments=value.attachments, origin="Human")
         else:
             self._pending_inputs.append(value)
             self.stop_early = True
@@ -1285,7 +1286,7 @@ class Context:
         """Max raw bytes per image for this context's backend. None = no limit."""
         return self.app.call("max_image_bytes", self)
 
-    def invoke(self, text=None, llm_fn=None, attachments=None):
+    def invoke(self, text=None, llm_fn=None, attachments=None, origin="Bot"):
         app = self.app
         llm_fn = llm_fn or self.get_invoker()
         app.debug_print(f"[invoke] {self.name} {self.model} -> {llm_fn.__module__}.{llm_fn.__name__}")
@@ -1301,7 +1302,7 @@ class Context:
         def run():
             try:
                 if text is not None:
-                    self.append_message(Message(role="user", content=text, attachments=dict(attachments or {})))
+                    self.append_message(Message(role="user", content=text, attachments=dict(attachments or {}), origin=origin))
                 should_loop = True
                 while should_loop and not self.stop_early and self._scheduled is None:
                     message = self._read_llm_stream(llm_fn)
@@ -1336,7 +1337,7 @@ class Context:
                 elif self._pending_inputs:
                     nxt = self._pending_inputs.pop(0)
                     nxt_text = app.pipeline("transform_queued_prompt", nxt.text, self) if stopped else nxt.text
-                    self.invoke(nxt_text, attachments=nxt.attachments)
+                    self.invoke(nxt_text, attachments=nxt.attachments, origin="Human")
 
         threading.Thread(target=run, daemon=True).start()
     

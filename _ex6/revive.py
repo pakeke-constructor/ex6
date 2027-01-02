@@ -129,6 +129,7 @@ def revive_context(tui, invoke_id):
     name, cwd, model, logged, tools, output = loaded
     is_openai = "type" in logged[0]
     messages = _from_openai(logged, model) if is_openai else _from_chat(logged, model)
+    for m in messages: m.origin = "Unknown"  # only logged for the last prompt
     calls = output["tool_calls"]
     if output["text"] or calls:
         messages.append(Message("assistant", output["text"], tool_calls=calls or None))

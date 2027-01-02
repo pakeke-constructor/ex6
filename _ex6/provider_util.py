@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 import zlib
+from contextlib import suppress
 from pathlib import Path
 import ex6
 
@@ -48,6 +49,9 @@ def _db():
             duration_ms, messages TEXT, tools TEXT, output TEXT);
         CREATE TABLE IF NOT EXISTS usage(provider, window, used, resets, ts, PRIMARY KEY(provider, window));
     """)
+    with suppress(sqlite3.OperationalError):  # column already exists
+        db.execute("ALTER TABLE invokes ADD COLUMN origin TEXT NOT NULL DEFAULT 'Unknown'"
+                   " CHECK(origin IN ('Human', 'Bot', 'Unknown'))")  # who wrote the last user message. Unknown = logged before this column
     return db
 
 
@@ -82,18 +86,19 @@ def log_invoke(ctx, provider, messages, tools, result, text=""):
     duration_ms = int((time.time() - ctx.last_invoke_time_start) * 1000) if ctx.last_invoke_time_start else None
     if "provider_util:ctx_id" not in ctx.data:
         ctx.data["provider_util:ctx_id"] = uuid.uuid4().hex
+    origin = next((m.origin for m in reversed(ctx.get_messages()) if m.role == "user"), "Unknown")
     db = _db()
     try:
         with db:  # one transaction per invoke
             hashes = [_blob(db, m) for m in messages]
             db.execute(
                 "INSERT INTO invokes (ts, cwd, ctx, ctx_id, model, provider, input_tokens, output_tokens, cached_tokens,"
-                " cache_write_tokens, cost, finish_reason, error, duration_ms, messages, tools, output)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cache_write_tokens, cost, finish_reason, error, duration_ms, messages, tools, output, origin)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (datetime.now().isoformat(timespec="seconds"), ctx.cwd or os.getcwd(), ctx.name,
                  ctx.data["provider_util:ctx_id"], ctx.model, provider, result.input_tokens, result.output_tokens,
                  result.cached_tokens, result.cache_write_tokens, result.cost, result.finish_reason, result.error,
-                 duration_ms, json.dumps(hashes), _blob(db, tools or []), json.dumps(_log_safe(output))))
+                 duration_ms, json.dumps(hashes), _blob(db, tools or []), json.dumps(_log_safe(output)), origin))
             _cull(db)
     finally:
         db.close()
